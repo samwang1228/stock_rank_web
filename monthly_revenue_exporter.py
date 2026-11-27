@@ -17,13 +17,11 @@ Market = Literal["tse", "otc", "rotc"]
 
 @dataclass(frozen=True)
 class MonthlyRevenueExporter:
-    """下載指定年月的月營收（上市/上櫃/興櫃）並輸出 CSV。
+    """Download monthly revenue data and export it as CSV.
 
-    - 資料來源：公開資訊觀測站（MOPS）
-    - 市場代碼：
-      - tse  -> 上市（sii）
-      - otc  -> 上櫃（otc）
-      - rotc -> 興櫃（rotc）
+    The source is the Market Observation Post System (MOPS).
+    Supported market codes are `tse` (listed), `otc` (OTC), and `rotc`
+    (emerging stocks).
     """
 
     out_dir: str = "web"
@@ -31,6 +29,7 @@ class MonthlyRevenueExporter:
     user_agent: str = "Mozilla/5.0"
 
     def fetch(self, year: int, month: int, market: Market) -> pd.DataFrame:
+        """Download and normalize monthly revenue data for a market."""
         roc_year, ad_year = self._normalize_year(year)
         month = self._normalize_month(month)
         market_dir = self._market_dir(market)
@@ -60,7 +59,10 @@ class MonthlyRevenueExporter:
             f"已嘗試 {len(urls)} 個 URL。最後錯誤：{last_error}"
         )
 
-    def save_csv(self, df: pd.DataFrame, year: int, month: int, market: Market) -> str:
+    def save_csv(
+        self, df: pd.DataFrame, year: int, month: int, market: Market
+    ) -> str:
+        """Save a revenue DataFrame and return the resulting CSV path."""
         _, ad_year = self._normalize_year(year)
         month = self._normalize_month(month)
         os.makedirs(self.out_dir, exist_ok=True)
@@ -71,10 +73,12 @@ class MonthlyRevenueExporter:
         return path
 
     def fetch_and_save(self, year: int, month: int, market: Market) -> str:
+        """Fetch monthly revenue data, save it, and return its path."""
         df = self.fetch(year=year, month=month, market=market)
         return self.save_csv(df=df, year=year, month=month, market=market)
 
     def _download_and_parse(self, url: str) -> pd.DataFrame:
+        """Download a MOPS page and combine its revenue tables."""
         headers = {"User-Agent": self.user_agent}
         r = requests.get(url, headers=headers, timeout=self.timeout_seconds)
         r.raise_for_status()
@@ -87,6 +91,7 @@ class MonthlyRevenueExporter:
         return pd.concat(candidates)
 
     def _clean_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Normalize revenue table headers and coerce numeric columns."""
         df = df.copy()
 
         if hasattr(df.columns, "levels"):
@@ -104,12 +109,21 @@ class MonthlyRevenueExporter:
         if "公司代號" in df.columns:
             df = df[df["公司代號"] != "合計"]
 
-        percentage_columns = ["上月比較增減(%)", "去年同月增減(%)", "前期比較增減(%)"]
+        percentage_columns = [
+            "上月比較增減(%)",
+            "去年同月增減(%)",
+            "前期比較增減(%)",
+        ]
         for col in percentage_columns:
             if col in df.columns:
                 df[col] = pd.to_numeric(df[col], errors="coerce")
 
-        revenue_columns = ["上月營收", "去年當月營收", "當月累計營收", "去年累計營收"]
+        revenue_columns = [
+            "上月營收",
+            "去年當月營收",
+            "當月累計營收",
+            "去年累計營收",
+        ]
         for col in revenue_columns:
             if col in df.columns:
                 df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -118,16 +132,17 @@ class MonthlyRevenueExporter:
 
     @staticmethod
     def _normalize_month(month: int) -> int:
+        """Validate and return a calendar month in the range 1 through 12."""
         if not 1 <= int(month) <= 12:
             raise ValueError("month 必須介於 1~12")
         return int(month)
 
     @staticmethod
     def _normalize_year(year: int) -> tuple[int, int]:
-        """回傳 (民國年, 西元年)。
+        """Return the year as a (ROC year, Gregorian year) pair.
 
-        - 若 year > 1990 視為西元年
-        - 否則視為民國年
+        Values greater than 1990 are treated as Gregorian years; other values
+        are treated as ROC years.
         """
         year = int(year)
         if year > 1990:
@@ -136,6 +151,7 @@ class MonthlyRevenueExporter:
 
     @staticmethod
     def _market_dir(market: Market) -> str:
+        """Map a market code to its MOPS endpoint directory."""
         if market == "tse":
             return "sii"
         if market == "otc":
@@ -146,6 +162,7 @@ class MonthlyRevenueExporter:
 
 
 def _parse_market(value: str) -> Market:
+    """Normalize a market name or alias into a supported market code."""
     v = value.strip().lower()
     aliases = {
         "tse": "tse",
@@ -157,20 +174,42 @@ def _parse_market(value: str) -> Market:
         "興櫃": "rotc",
     }
     if v not in aliases:
-        raise argparse.ArgumentTypeError("market 只能是 tse/otc/rotc（或 中文：上市/上櫃/興櫃）")
+        raise argparse.ArgumentTypeError(
+            "market 只能是 tse/otc/rotc（或 中文：上市/上櫃/興櫃）"
+        )
     return aliases[v]  # type: ignore[return-value]
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="下載指定年月月營收並存成 CSV")
-    parser.add_argument("--year", type=int, required=True, help="西元年(如 2024) 或民國年(如 113)")
+    """Parse command-line options and export the requested revenue data."""
+    parser = argparse.ArgumentParser(
+        description="下載指定年月月營收並存成 CSV"
+    )
+    parser.add_argument(
+        "--year",
+        type=int,
+        required=True,
+        help="西元年(如 2024) 或民國年(如 113)",
+    )
     parser.add_argument("--month", type=int, required=True, help="月份 1~12")
-    parser.add_argument("--market", type=_parse_market, required=True, help="tse/otc/rotc 或 上市/上櫃/興櫃")
-    parser.add_argument("--out-dir", type=str, default="revenue", help="輸出資料夾（預設 revenue）")
+    parser.add_argument(
+        "--market",
+        type=_parse_market,
+        required=True,
+        help="tse/otc/rotc 或 上市/上櫃/興櫃",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=str,
+        default="revenue",
+        help="輸出資料夾（預設 revenue）",
+    )
     args = parser.parse_args()
 
     exporter = MonthlyRevenueExporter(out_dir=args.out_dir)
-    path = exporter.fetch_and_save(year=args.year, month=args.month, market=args.market)
+    path = exporter.fetch_and_save(
+        year=args.year, month=args.month, market=args.market
+    )
     print(f"已輸出: {path}")
     return 0
 

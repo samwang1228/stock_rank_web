@@ -13,37 +13,35 @@ from flask import Flask, jsonify, redirect, render_template, request, url_for
 
 from data.tw_sector_map import TW_SECTOR_MAP
 from industry import industry as industry_map
+from market_data import sync_market_overview
 from monthly_revenue_exporter import MonthlyRevenueExporter
 from stock_db import (
+    add_watchlist_code,
     db_session,
-    get_bars_for_code,
-    get_last_n_bars_for_code,
+    delete_watchlist_code,
     get_code_name,
+    get_last_n_bars_for_code,
     get_market_cap_meta,
-    latest_trading_date,
     latest_market_cap_date,
-    list_trading_dates,
     latest_market_overview_date,
-    select_market_overview,
+    latest_trading_date,
+    list_trading_dates,
+    list_watchlist,
+    resolve_watchlist_code,
+    select_close_volume_for_dates,
     select_closes_for_dates,
     select_closes_for_last_n_trading_days,
-    select_close_volume_for_dates,
     select_institution_consecutive_buy,
     select_institution_net_buy_rank,
     select_institution_net_buy_rank_full,
     select_institution_trades_for_code,
     select_market_cap_top,
-    upsert_market_caps,
+    select_market_overview,
     upsert_bars_partial,
-    add_watchlist_code,
-    delete_watchlist_code,
-    list_watchlist,
-    resolve_watchlist_code,
+    upsert_market_caps,
 )
 from sync_data import sync_last_n_trading_days
-from market_data import sync_market_overview
 from tw_market_data import fetch_twse_company_share_info
-
 
 BASE_DIR = os.path.dirname(__file__)
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "data", "stock.db")
@@ -52,13 +50,20 @@ DEFAULT_CACHE_DIR = os.path.join(BASE_DIR, ".cache")
 
 @dataclass(frozen=True)
 class ReturnRow:
+    """Store a stock's closing price and returns over multiple periods."""
+
     code: str
     name: str
     close: float
     returns: dict[int, float | None]
 
 
-def _build_industry_data(conn) -> tuple[list[dict[str, object]], dict[str, list[dict[str, object]]], dt.date | None]:
+def _build_industry_data(
+    conn,
+) -> tuple[
+    list[dict[str, object]], dict[str, list[dict[str, object]]], dt.date | None
+]:
+    """Aggregate sector turnover changes and constituent stock returns."""
     dates = list_trading_dates(conn, limit=61, desc=True)
     if not dates:
         return [], {}, None
@@ -120,8 +125,11 @@ def _build_industry_data(conn) -> tuple[list[dict[str, object]], dict[str, list[
         latest_value = sector_value_by_date[latest_s]
         volume_changes = {
             window: (
-                (latest_value - sector_value_by_date[dates[window].isoformat()])
-                / sector_value_by_date[dates[window].isoformat()] 
+                (
+                    latest_value
+                    - sector_value_by_date[dates[window].isoformat()]
+                )
+                / sector_value_by_date[dates[window].isoformat()]
                 if len(dates) > window
                 and sector_value_by_date[dates[window].isoformat()] > 0
                 else None
@@ -137,8 +145,7 @@ def _build_industry_data(conn) -> tuple[list[dict[str, object]], dict[str, list[
                 "volume_change": (
                     (latest_value - sector_value_by_date[previous_s])
                     / sector_value_by_date[previous_s]
-                    if previous_s
-                    and sector_value_by_date[previous_s] > 0
+                    if previous_s and sector_value_by_date[previous_s] > 0
                     else None
                 ),
                 "avg_volume_change": volume_changes,
@@ -146,27 +153,33 @@ def _build_industry_data(conn) -> tuple[list[dict[str, object]], dict[str, list[
         )
         detail_rows[sector] = details
 
-    summary_rows.sort(key=lambda row: float(row["volume_change"] or 0), reverse=True)
+    summary_rows.sort(
+        key=lambda row: float(row["volume_change"] or 0), reverse=True
+    )
     return summary_rows, detail_rows, latest
 
 
 def _ma(values: list[float], window: int) -> float | None:
+    """Calculate the simple moving average over the trailing window."""
     if len(values) < window:
         return None
     return sum(values[-window:]) / window
 
 
 def create_app() -> Flask:
+    """Create the Flask application and register its page routes."""
     app = Flask(__name__)
 
     db_path = os.environ.get("STOCK_DB_PATH", DEFAULT_DB_PATH)
     cache_dir = os.environ.get("STOCK_CACHE_DIR", DEFAULT_CACHE_DIR)
 
     def get_db_latest_date() -> dt.date | None:
+        """Return the latest trading date stored in the market database."""
         with db_session(db_path) as conn:
             return latest_trading_date(conn)
 
     def sync_now() -> dt.date:
+        """Synchronize recent trading-day prices and institutional data."""
         with db_session(db_path) as conn:
             return sync_last_n_trading_days(
                 conn,
@@ -175,7 +188,9 @@ def create_app() -> Flask:
                 keep_trading_days=61,
                 cache_dir=cache_dir,
                 use_cache=True,
-                per_day_delay=float(os.environ.get("STOCK_FETCH_DELAY", "1.2")),
+                per_day_delay=float(
+                    os.environ.get("STOCK_FETCH_DELAY", "1.2")
+                ),
                 on_log=_log,
             )
 
@@ -190,6 +205,7 @@ def create_app() -> Flask:
     }
 
     def _log(line: str) -> None:
+        """Append a sync message while retaining only the latest 500 entries."""
         # keep last 500 lines
         logs: list[str] = sync_state["logs"]  # type: ignore[assignment]
         ts = dt.datetime.now().strftime("%H:%M:%S")
@@ -198,11 +214,14 @@ def create_app() -> Flask:
             del logs[: len(logs) - 500]
 
     def _start_sync_background() -> None:
+        """Start a background market-data sync if none is already running."""
         with sync_lock:
             if bool(sync_state.get("running")):
                 return
             sync_state["running"] = True
-            sync_state["started_at"] = dt.datetime.now().isoformat(timespec="seconds")
+            sync_state["started_at"] = dt.datetime.now().isoformat(
+                timespec="seconds"
+            )
             sync_state["finished_at"] = None
             sync_state["latest"] = None
             sync_state["error"] = None
@@ -210,6 +229,7 @@ def create_app() -> Flask:
             _log("開始更新 DB…")
 
         def runner():
+            """Run the market-data sync and update its background status."""
             t0 = time.time()
             try:
                 _log("同步近 61 個交易日（含自動補齊/刪除舊資料）")
@@ -221,26 +241,38 @@ def create_app() -> Flask:
                 sync_state["error"] = str(e)
             finally:
                 sync_state["running"] = False
-                sync_state["finished_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                sync_state["finished_at"] = dt.datetime.now().isoformat(
+                    timespec="seconds"
+                )
                 _log(f"總耗時 {time.time() - t0:.1f}s")
 
         threading.Thread(target=runner, daemon=True).start()
 
     market_sync_lock = threading.Lock()
-    market_sync_state: dict[str, object] = {"running": False, "error": None, "latest": None, "logs": []}
+    market_sync_state: dict[str, object] = {
+        "running": False,
+        "error": None,
+        "latest": None,
+        "logs": [],
+    }
 
     def _market_log(line: str) -> None:
+        """Append a market-overview sync message to its log."""
         logs = market_sync_state.get("logs")
         if isinstance(logs, list):
             logs.append(line)
 
     def _start_market_sync_background() -> None:
+        """Start a background market-overview sync if none is running."""
         with market_sync_lock:
             if bool(market_sync_state.get("running")):
                 return
-            market_sync_state.update(running=True, error=None, latest=None, logs=[])
+            market_sync_state.update(
+                running=True, error=None, latest=None, logs=[]
+            )
 
         def runner() -> None:
+            """Run the market-overview sync and record its result or error."""
             try:
                 with db_session(db_path) as conn:
                     latest, errors = sync_market_overview(
@@ -251,8 +283,12 @@ def create_app() -> Flask:
                         cache_dir=cache_dir,
                         on_log=_market_log,
                     )
-                market_sync_state["latest"] = latest.isoformat() if latest else None
-                market_sync_state["error"] = "；".join(errors[-10:]) if errors else None
+                market_sync_state["latest"] = (
+                    latest.isoformat() if latest else None
+                )
+                market_sync_state["error"] = (
+                    "；".join(errors[-10:]) if errors else None
+                )
             except (OSError, RuntimeError, TypeError, ValueError) as exc:
                 market_sync_state["error"] = str(exc)
             finally:
@@ -261,6 +297,7 @@ def create_app() -> Flask:
         threading.Thread(target=runner, daemon=True).start()
 
     def _month_default() -> tuple[int, int]:
+        """Return the previous month as the default revenue query period."""
         # 預設帶「上個月」，避免一進頁面就打到還沒公告的當月
         today = dt.date.today()
         first = today.replace(day=1)
@@ -268,6 +305,7 @@ def create_app() -> Flask:
         return prev.year, prev.month
 
     def _format_cell(col: str, v: object) -> str:
+        """Format a revenue value for display in a table cell."""
         if v is None:
             return ""
         try:
@@ -283,7 +321,13 @@ def create_app() -> Flask:
             except Exception:
                 return str(v)
 
-        num_cols = {"當月營收", "上月營收", "去年當月營收", "當月累計營收", "去年累計營收"}
+        num_cols = {
+            "當月營收",
+            "上月營收",
+            "去年當月營收",
+            "當月累計營收",
+            "去年累計營收",
+        }
         if col in num_cols:
             try:
                 x = float(v)
@@ -295,7 +339,10 @@ def create_app() -> Flask:
 
         return str(v)
 
-    def _volume_up_rank(conn, *, days: int, limit: int) -> tuple[list[dict[str, object]], list[dt.date], list[dt.date]]:
+    def _volume_up_rank(
+        conn, *, days: int, limit: int
+    ) -> tuple[list[dict[str, object]], list[dt.date], list[dt.date]]:
+        """Rank stocks by recent volume totals relative to prior totals."""
         windows = [1, 3, 5, 10, 15]
         if days not in windows:
             days = 5
@@ -362,7 +409,10 @@ def create_app() -> Flask:
         rows.sort(key=lambda x: (-float(x["ratio"]), str(x["code"])))
         return (rows[:limit], older_dates, recent_dates)
 
-    def _turnover_rank(conn, *, days: int, limit: int) -> tuple[list[dict[str, object]], list[dt.date]]:
+    def _turnover_rank(
+        conn, *, days: int, limit: int
+    ) -> tuple[list[dict[str, object]], list[dt.date]]:
+        """Rank stocks by turnover calculated over the selected trading days."""
         windows = [1, 5, 10, 20, 30]
         if days not in windows:
             days = 5
@@ -416,16 +466,32 @@ def create_app() -> Flask:
 
     @app.get("/")
     def index():
+        """Redirect the site root to the market overview page."""
         return redirect(url_for("market"))
 
     @app.get("/market")
     def market():
+        """Render the market overview, recent data, and sector analysis."""
         with db_session(db_path) as conn:
-            chart_rows = [dict(row) for row in reversed(select_market_overview(conn, limit=60))]
-            recent_rows = [dict(row) for row in select_market_overview(conn, limit=5)]
+            chart_rows = [
+                dict(row)
+                for row in reversed(select_market_overview(conn, limit=60))
+            ]
+            recent_rows = [
+                dict(row) for row in select_market_overview(conn, limit=5)
+            ]
             latest = latest_market_overview_date(conn)
-            unavailable = sorted({part for row in recent_rows for part in str(row.get("source_status") or "").split("；") if part})
-            industry_rows, industry_details, industry_latest = _build_industry_data(conn)
+            unavailable = sorted(
+                {
+                    part
+                    for row in recent_rows
+                    for part in str(row.get("source_status") or "").split("；")
+                    if part
+                }
+            )
+            industry_rows, industry_details, industry_latest = (
+                _build_industry_data(conn)
+            )
         return render_template(
             "market.html",
             latest=latest,
@@ -440,27 +506,39 @@ def create_app() -> Flask:
 
     @app.get("/market/data")
     def market_data_api():
+        """Return a page of historical market-overview data as JSON."""
         page = max(0, int(request.args.get("page", "0")))
         with db_session(db_path) as conn:
-            rows = [dict(row) for row in select_market_overview(conn, limit=20, offset=page * 20)]
-        return jsonify({"page": page, "rows": rows, "has_next": len(rows) == 20})
+            rows = [
+                dict(row)
+                for row in select_market_overview(
+                    conn, limit=20, offset=page * 20
+                )
+            ]
+        return jsonify(
+            {"page": page, "rows": rows, "has_next": len(rows) == 20}
+        )
 
     @app.post("/market/update")
     def update_market():
+        """Start a market-overview update and redirect to its page."""
         _start_market_sync_background()
         return redirect(url_for("market"))
 
     @app.post("/sync")
     def sync():
+        """Start a market-data update and redirect to the sync status page."""
         _start_sync_background()
         return redirect(url_for("sync_status"))
 
     @app.get("/sync/status")
     def sync_status():
+        """Render the market-data synchronization status page."""
         return render_template("sync_status.html")
 
     @app.get("/sync/state")
     def sync_state_api():
+        """Return the current sync status and recent log entries as JSON."""
         # shallow copy for json
         payload = {
             "running": bool(sync_state.get("running")),
@@ -474,7 +552,7 @@ def create_app() -> Flask:
 
     @app.post("/market-cap/update")
     def update_market_cap():
-        """更新市值快照（獨立資料表；更新頻率較低）。"""
+        """Refresh the market-cap snapshot stored in its separate table."""
 
         asof = get_db_latest_date()
         if not asof:
@@ -490,7 +568,9 @@ def create_app() -> Flask:
                 close_by_code[code] = float(r["close"])
                 name_by_code[code] = str(r["name"])
 
-            company_info_date, share_rows = fetch_twse_company_share_info(cache_dir=cache_dir, use_cache=True)
+            company_info_date, share_rows = fetch_twse_company_share_info(
+                cache_dir=cache_dir, use_cache=True
+            )
             shares_by_code = {r.code: r.issued_shares for r in share_rows}
             share_name_by_code = {r.code: r.name for r in share_rows}
 
@@ -499,7 +579,11 @@ def create_app() -> Flask:
                 shares = shares_by_code.get(code)
                 if not shares:
                     continue
-                name = name_by_code.get(code) or share_name_by_code.get(code) or ""
+                name = (
+                    name_by_code.get(code)
+                    or share_name_by_code.get(code)
+                    or ""
+                )
                 if not name:
                     continue
                 mcap = int(round(float(close) * int(shares)))
@@ -518,6 +602,7 @@ def create_app() -> Flask:
 
     @app.get("/market-cap")
     def market_cap():
+        """Render the latest market-cap snapshot and stock ranking."""
         asof = get_db_latest_date()
         latest_cap = None
         error = request.args.get("error")
@@ -532,9 +617,13 @@ def create_app() -> Flask:
             with db_session(db_path) as conn:
                 latest_cap = latest_market_cap_date(conn)
                 use_asof = latest_cap or asof
-                meta = get_market_cap_meta(conn, use_asof) if latest_cap else None
+                meta = (
+                    get_market_cap_meta(conn, use_asof) if latest_cap else None
+                )
                 if latest_cap:
-                    cap_rows = select_market_cap_top(conn, asof_date=latest_cap, limit=limit)
+                    cap_rows = select_market_cap_top(
+                        conn, asof_date=latest_cap, limit=limit
+                    )
 
         return render_template(
             "market_cap.html",
@@ -549,6 +638,7 @@ def create_app() -> Flask:
 
     @app.get("/gainers")
     def gainers():
+        """Render stock-return rankings for multiple trading periods."""
         asof = get_db_latest_date()
         synced_flag = request.args.get("synced")
 
@@ -578,7 +668,9 @@ def create_app() -> Flask:
 
             # 去重保持順序
             seen = set()
-            needed_dates = [d for d in needed_dates if not (d in seen or seen.add(d))]
+            needed_dates = [
+                d for d in needed_dates if not (d in seen or seen.add(d))
+            ]
 
             rows = select_closes_for_dates(conn, needed_dates)
 
@@ -588,7 +680,9 @@ def create_app() -> Flask:
         for r in rows:
             code = str(r["code"])
             name_by_code[code] = str(r["name"])
-            close_by_code_date.setdefault(code, {})[str(r["date"])] = float(r["close"])
+            close_by_code_date.setdefault(code, {})[str(r["date"])] = float(
+                r["close"]
+            )
 
         latest_s = latest.isoformat()
         past_date_by_w = {}
@@ -624,6 +718,7 @@ def create_app() -> Flask:
             )
 
         def sort_key_fn(r: ReturnRow):
+            """Sort by selected-period return, placing missing values last."""
             v = r.returns.get(sort_days)
             if v is None:
                 return (1, 0.0, r.code)
@@ -642,6 +737,7 @@ def create_app() -> Flask:
 
     @app.get("/kline")
     def kline():
+        """Render a stock's candlestick chart, moving averages, and trades."""
         asof = get_db_latest_date()
         code = (request.args.get("code") or "").strip()
         name = None
@@ -652,7 +748,9 @@ def create_app() -> Flask:
             with db_session(db_path) as conn:
                 bars = get_last_n_bars_for_code(conn, code, 60)
                 name = get_code_name(conn, code)
-                institution_rows = select_institution_trades_for_code(conn, code=code, days=10)
+                institution_rows = select_institution_trades_for_code(
+                    conn, code=code, days=10
+                )
 
                 # Best-effort OTC (TPEX) backfill: only when we already know this
                 # code is TPEX and DB bars are insufficient.
@@ -679,7 +777,11 @@ def create_app() -> Flask:
                                 chunk_size=1,
                                 chunk_delay=0.0,
                             )
-                            extra = [b for day_bars in grouped.values() for b in day_bars]
+                            extra = [
+                                b
+                                for day_bars in grouped.values()
+                                for b in day_bars
+                            ]
                             if extra:
                                 upsert_bars_partial(conn, extra)
                                 bars = get_last_n_bars_for_code(conn, code, 60)
@@ -697,11 +799,12 @@ def create_app() -> Flask:
                 x = [b.date for b in bars]
                 o = [b.open for b in bars]
                 h = [b.high for b in bars]
-                l = [b.low for b in bars]
+                lows = [b.low for b in bars]
                 c = [b.close for b in bars]
                 v = [b.volume for b in bars]
 
                 def ma_line(window: int):
+                    """Build the daily moving-average series for one window."""
                     out = []
                     for i in range(len(c)):
                         seg = c[: i + 1]
@@ -727,7 +830,7 @@ def create_app() -> Flask:
                         x=x,
                         open=o,
                         high=h,
-                        low=l,
+                        low=lows,
                         close=c,
                         name="日K",
                         increasing_line_color="red",
@@ -738,14 +841,36 @@ def create_app() -> Flask:
                     row=1,
                     col=1,
                 )
-                fig.add_trace(go.Scatter(x=x, y=ma5, mode="lines", name="MA5"), row=1, col=1)
-                fig.add_trace(go.Scatter(x=x, y=ma10, mode="lines", name="MA10"), row=1, col=1)
-                fig.add_trace(go.Scatter(x=x, y=ma20, mode="lines", name="MA20"), row=1, col=1)
-                fig.add_trace(go.Scatter(x=x, y=ma60, mode="lines", name="MA60"), row=1, col=1)
+                fig.add_trace(
+                    go.Scatter(x=x, y=ma5, mode="lines", name="MA5"),
+                    row=1,
+                    col=1,
+                )
+                fig.add_trace(
+                    go.Scatter(x=x, y=ma10, mode="lines", name="MA10"),
+                    row=1,
+                    col=1,
+                )
+                fig.add_trace(
+                    go.Scatter(x=x, y=ma20, mode="lines", name="MA20"),
+                    row=1,
+                    col=1,
+                )
+                fig.add_trace(
+                    go.Scatter(x=x, y=ma60, mode="lines", name="MA60"),
+                    row=1,
+                    col=1,
+                )
 
                 # 量：上漲紅、下跌綠
-                colors = ["red" if c[i] >= o[i] else "green" for i in range(len(c))]
-                fig.add_trace(go.Bar(x=x, y=v, marker_color=colors, name="成交量"), row=2, col=1)
+                colors = [
+                    "red" if c[i] >= o[i] else "green" for i in range(len(c))
+                ]
+                fig.add_trace(
+                    go.Bar(x=x, y=v, marker_color=colors, name="成交量"),
+                    row=2,
+                    col=1,
+                )
 
                 fig.update_layout(
                     xaxis_rangeslider_visible=False,
@@ -767,6 +892,7 @@ def create_app() -> Flask:
 
     @app.route("/watchlist", methods=["GET", "POST"])
     def watchlist():
+        """Manage the watchlist and render each stock's chart and trade data."""
         error = None
         if request.method == "POST":
             action = (request.form.get("action") or "").strip()
@@ -790,7 +916,9 @@ def create_app() -> Flask:
                 code = str(item["code"])
                 name = str(item["name"])
                 bars = get_last_n_bars_for_code(conn, code, 60)
-                institution_rows = select_institution_trades_for_code(conn, code=code, days=10)
+                institution_rows = select_institution_trades_for_code(
+                    conn, code=code, days=10
+                )
                 plot_json = None
                 if bars:
                     import plotly.graph_objects as go
@@ -799,28 +927,80 @@ def create_app() -> Flask:
                     x = [b.date for b in bars]
                     o = [b.open for b in bars]
                     h = [b.high for b in bars]
-                    l = [b.low for b in bars]
+                    lows = [b.low for b in bars]
                     closes = [b.close for b in bars]
                     v = [b.volume for b in bars]
 
-                    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.7, 0.3])
-                    fig.add_trace(go.Candlestick(x=x, open=o, high=h, low=l, close=closes, name="日K", increasing_line_color="red", increasing_fillcolor="red", decreasing_line_color="green", decreasing_fillcolor="green"), row=1, col=1)
+                    fig = make_subplots(
+                        rows=2,
+                        cols=1,
+                        shared_xaxes=True,
+                        vertical_spacing=0.06,
+                        row_heights=[0.7, 0.3],
+                    )
+                    fig.add_trace(
+                        go.Candlestick(
+                            x=x,
+                            open=o,
+                            high=h,
+                            low=lows,
+                            close=closes,
+                            name="日K",
+                            increasing_line_color="red",
+                            increasing_fillcolor="red",
+                            decreasing_line_color="green",
+                            decreasing_fillcolor="green",
+                        ),
+                        row=1,
+                        col=1,
+                    )
                     for window in (5, 10, 20, 60):
                         ma_values = []
                         for index in range(len(closes)):
                             ma_values.append(_ma(closes[: index + 1], window))
-                        fig.add_trace(go.Scatter(x=x, y=ma_values, mode="lines", name=f"MA{window}"), row=1, col=1)
-                    colors = ["red" if closes[i] >= o[i] else "green" for i in range(len(closes))]
-                    fig.add_trace(go.Bar(x=x, y=v, marker_color=colors, name="成交量"), row=2, col=1)
-                    fig.update_layout(xaxis_rangeslider_visible=False, height=600, margin=dict(l=40, r=20, t=40, b=30), legend=dict(orientation="h"))
+                        fig.add_trace(
+                            go.Scatter(
+                                x=x,
+                                y=ma_values,
+                                mode="lines",
+                                name=f"MA{window}",
+                            ),
+                            row=1,
+                            col=1,
+                        )
+                    colors = [
+                        "red" if closes[i] >= o[i] else "green"
+                        for i in range(len(closes))
+                    ]
+                    fig.add_trace(
+                        go.Bar(x=x, y=v, marker_color=colors, name="成交量"),
+                        row=2,
+                        col=1,
+                    )
+                    fig.update_layout(
+                        xaxis_rangeslider_visible=False,
+                        height=600,
+                        margin=dict(l=40, r=20, t=40, b=30),
+                        legend=dict(orientation="h"),
+                    )
                     plot_json = fig.to_json()
 
-                cards.append({"code": code, "name": name, "plot_json": plot_json, "institution_rows": institution_rows})
+                cards.append(
+                    {
+                        "code": code,
+                        "name": name,
+                        "plot_json": plot_json,
+                        "institution_rows": institution_rows,
+                    }
+                )
 
-        return render_template("watchlist.html", asof=asof, cards=cards, error=error)
+        return render_template(
+            "watchlist.html", asof=asof, cards=cards, error=error
+        )
 
     @app.get("/near-ma")
     def near_ma():
+        """Filter stocks whose closing prices are near selected averages."""
         asof = get_db_latest_date()
         sort_key = request.args.get("sort", "d20")
         threshold_pct = float(request.args.get("threshold", "1.0"))
@@ -863,7 +1043,10 @@ def create_app() -> Flask:
                     dist[w] = abs(close - float(ma[w])) / float(ma[w]) * 100.0
 
             # 任一個 MA 距離 <= threshold 就列出
-            if not any((dist[w] is not None and dist[w] <= threshold_pct) for w in windows):
+            if not any(
+                (dist[w] is not None and dist[w] <= threshold_pct)
+                for w in windows
+            ):
                 continue
 
             table.append(
@@ -885,6 +1068,7 @@ def create_app() -> Flask:
             sort_key = "d20"
 
         def key_fn(r):
+            """Sort moving-average results by the requested column."""
             v = r.get(sort_key)
             if v is None:
                 return (1, 0)
@@ -906,6 +1090,7 @@ def create_app() -> Flask:
 
     @app.get("/revenue")
     def revenue():
+        """Query monthly revenue with industry filtering and column sorting."""
         markets = [
             {"value": "tse", "label": "上市"},
             {"value": "otc", "label": "上櫃"},
@@ -982,7 +1167,9 @@ def create_app() -> Flask:
             from_cache = os.path.exists(csv_path)
             if not from_cache:
                 exporter = MonthlyRevenueExporter(out_dir=revenue_dir)
-                csv_path = exporter.fetch_and_save(year=year_i, month=month_i, market=market)  # type: ignore[arg-type]
+                csv_path = exporter.fetch_and_save(
+                    year=year_i, month=month_i, market=market
+                )  # type: ignore[arg-type]
                 note = "已下載並快取到 revenue/；下次查詢同年月會直接讀 CSV。"
             else:
                 note = "已從 revenue/ 快取讀取（未重新抓取）。"
@@ -1015,9 +1202,13 @@ def create_app() -> Flask:
                 if "公司代號" in df.columns:
                     by.append("公司代號")
                     asc_list.append(True)
-                df = df.sort_values(by=by, ascending=asc_list, na_position="last")
+                df = df.sort_values(
+                    by=by, ascending=asc_list, na_position="last"
+                )
 
-            base_cols = [c for c in ["公司代號", "公司名稱", "產業"] if c in df.columns]
+            base_cols = [
+                c for c in ["公司代號", "公司名稱", "產業"] if c in df.columns
+            ]
             data_cols = [c for c in sort_columns if c in df.columns]
             columns = base_cols + data_cols
 
@@ -1051,10 +1242,10 @@ def create_app() -> Flask:
 
     @app.get("/turnover")
     def turnover():
-        """成交值排行。
+        """Render the stock turnover ranking.
 
-        公式（依使用者定義）：
-        score = (近 N 日收盤價加總 × 近 N 日成交量加總) / N
+        The score is the sum of closing prices times the sum of trading
+        volumes over N trading days, divided by N.
         """
 
         asof = get_db_latest_date()
@@ -1095,6 +1286,7 @@ def create_app() -> Flask:
 
     @app.get("/vol-up")
     def vol_up():
+        """Render stocks ranked by recent volume growth over prior periods."""
         asof = get_db_latest_date()
         days = int(request.args.get("days", "5"))
         windows = [1, 3, 5, 10, 15]
@@ -1119,7 +1311,9 @@ def create_app() -> Flask:
             )
 
         with db_session(db_path) as conn:
-            rows, older_dates, recent_dates = _volume_up_rank(conn, days=days, limit=limit)
+            rows, older_dates, recent_dates = _volume_up_rank(
+                conn, days=days, limit=limit
+            )
 
         return render_template(
             "vol_up.html",
@@ -1135,11 +1329,13 @@ def create_app() -> Flask:
 
     @app.get("/inst")
     def inst_rank():
-        """上市三大法人買超排行（依日資料彙總）。"""
+        """Render listed-stock institutional net-buy rankings by date range."""
 
         asof = get_db_latest_date()
         days = int(request.args.get("days", "1"))
-        inst = (request.args.get("inst", "foreign") or "foreign").strip().lower()
+        inst = (
+            (request.args.get("inst", "foreign") or "foreign").strip().lower()
+        )
 
         windows = [1, 5, 20, 30]
         inst_options = [
@@ -1156,7 +1352,9 @@ def create_app() -> Flask:
             inst = "foreign"
 
         with db_session(db_path) as conn:
-            raw_rows, used_dates = select_institution_net_buy_rank(conn, days=days, inst=inst, limit=200)
+            raw_rows, used_dates = select_institution_net_buy_rank(
+                conn, days=days, inst=inst, limit=200
+            )
 
         rows = [
             {
@@ -1180,11 +1378,13 @@ def create_app() -> Flask:
 
     @app.get("/inst-otc")
     def inst_rank_otc():
-        """上櫃三大法人買超排行（依日資料彙總）。"""
+        """Render OTC institutional net-buy rankings by date range."""
 
         asof = get_db_latest_date()
         days = int(request.args.get("days", "1"))
-        inst = (request.args.get("inst", "foreign") or "foreign").strip().lower()
+        inst = (
+            (request.args.get("inst", "foreign") or "foreign").strip().lower()
+        )
 
         windows = [1, 5, 20, 30]
         inst_options = [
@@ -1202,7 +1402,9 @@ def create_app() -> Flask:
             inst = "foreign"
 
         with db_session(db_path) as conn:
-            raw_rows, used_dates = select_institution_net_buy_rank_full(conn, days=days, inst=inst, market="TPEX", limit=200)
+            raw_rows, used_dates = select_institution_net_buy_rank_full(
+                conn, days=days, inst=inst, market="TPEX", limit=200
+            )
 
         rows = [
             {
@@ -1230,11 +1432,12 @@ def create_app() -> Flask:
 
     @app.get("/strategy")
     def strategy():
-        """三條件 AND 篩選；空白代表不採用該條件。"""
+        """Filter stocks by selected criteria combined with logical AND."""
 
         asof = get_db_latest_date()
 
         def to_int(value: str | None) -> int | None:
+            """Parse a positive integer query value, or return None."""
             if value is None:
                 return None
             s = str(value).strip()
@@ -1329,7 +1532,9 @@ def create_app() -> Flask:
                     for r in rows2:
                         code = str(r["code"])
                         name_by_code[code] = str(r["name"])
-                        close_by_code_date.setdefault(code, {})[str(r["date"])] = float(r["close"])
+                        close_by_code_date.setdefault(code, {})[
+                            str(r["date"])
+                        ] = float(r["close"])
 
                     latest_s = latest.isoformat()
                     past_s = past.isoformat()
@@ -1347,35 +1552,51 @@ def create_app() -> Flask:
                     rank = rank[:n_topk]
 
                     codes = {c for _, c, _ in rank}
-                    code_set = codes if code_set is None else (code_set & codes)
+                    code_set = (
+                        codes if code_set is None else (code_set & codes)
+                    )
                     for ret, code, name in rank:
                         metrics.setdefault(code, {})["name"] = name
                         metrics.setdefault(code, {})["ret_pct"] = float(ret)
 
             # 2) 成交量提升 TopK（V 天；近 2V 交易日）
             if used["vol"] and v_days and v_topk and asof:
-                vol_rows, _older_dates, _recent_dates = _volume_up_rank(conn, days=v_days, limit=v_topk)
+                vol_rows, _older_dates, _recent_dates = _volume_up_rank(
+                    conn, days=v_days, limit=v_topk
+                )
                 codes = {str(r["code"]) for r in vol_rows}
                 code_set = codes if code_set is None else (code_set & codes)
                 for r in vol_rows:
                     code = str(r["code"])
-                    metrics.setdefault(code, {})["name"] = str(r.get("name") or "")
-                    metrics.setdefault(code, {})["vol_ratio"] = float(r["ratio"])
+                    metrics.setdefault(code, {})["name"] = str(
+                        r.get("name") or ""
+                    )
+                    metrics.setdefault(code, {})["vol_ratio"] = float(
+                        r["ratio"]
+                    )
                     metrics.setdefault(code, {})["vol_pct"] = float(r["pct"])
 
             # 3) 成交值 TopK（T 交易日）
             if used["turn"] and t_days and t_topk and asof:
-                turn_rows, _used_dates2 = _turnover_rank(conn, days=t_days, limit=t_topk)
+                turn_rows, _used_dates2 = _turnover_rank(
+                    conn, days=t_days, limit=t_topk
+                )
                 codes = {str(r["code"]) for r in turn_rows}
                 code_set = codes if code_set is None else (code_set & codes)
                 for r in turn_rows:
                     code = str(r["code"])
-                    metrics.setdefault(code, {})["name"] = str(r.get("name") or "")
-                    metrics.setdefault(code, {})["turn_score"] = float(r["score"])
+                    metrics.setdefault(code, {})["name"] = str(
+                        r.get("name") or ""
+                    )
+                    metrics.setdefault(code, {})["turn_score"] = float(
+                        r["score"]
+                    )
 
             # 4) 法人買超 TopK（M 交易日）
             if used["inst"] and m_days and m_topk and inst:
-                raw, _used_dates = select_institution_net_buy_rank(conn, days=m_days, inst=inst, limit=m_topk)
+                raw, _used_dates = select_institution_net_buy_rank(
+                    conn, days=m_days, inst=inst, limit=m_topk
+                )
                 codes = {str(r["code"]) for r in raw}
                 code_set = codes if code_set is None else (code_set & codes)
                 for r in raw:
@@ -1385,13 +1606,17 @@ def create_app() -> Flask:
 
             # 5) 法人連續買超（最近 C 個交易日）
             if used["inst_consecutive"] and c_days and inst:
-                consecutive_rows = select_institution_consecutive_buy(conn, days=c_days, inst=inst)
+                consecutive_rows = select_institution_consecutive_buy(
+                    conn, days=c_days, inst=inst
+                )
                 codes = {str(r["code"]) for r in consecutive_rows}
                 code_set = codes if code_set is None else (code_set & codes)
                 for r in consecutive_rows:
                     code = str(r["code"])
                     metrics.setdefault(code, {})["name"] = str(r["name"])
-                    metrics.setdefault(code, {})["inst_consecutive_days"] = int(r["consecutive_days"])
+                    metrics.setdefault(code, {})["inst_consecutive_days"] = (
+                        int(r["consecutive_days"])
+                    )
 
             # 6) 市值 TopL
             if used["cap"] and cap_topl:
@@ -1399,13 +1624,19 @@ def create_app() -> Flask:
                 if not cap_date:
                     hard_fail = True
                 else:
-                    cap_raw = select_market_cap_top(conn, asof_date=cap_date, limit=cap_topl)
+                    cap_raw = select_market_cap_top(
+                        conn, asof_date=cap_date, limit=cap_topl
+                    )
                     codes = {str(r["code"]) for r in cap_raw}
-                    code_set = codes if code_set is None else (code_set & codes)
+                    code_set = (
+                        codes if code_set is None else (code_set & codes)
+                    )
                     for r in cap_raw:
                         code = str(r["code"])
                         metrics.setdefault(code, {})["name"] = str(r["name"])
-                        metrics.setdefault(code, {})["mcap"] = int(r["market_cap"])
+                        metrics.setdefault(code, {})["mcap"] = int(
+                            r["market_cap"]
+                        )
 
             if hard_fail:
                 results = []
@@ -1419,16 +1650,53 @@ def create_app() -> Flask:
 
         note = None
         if used["cap"] and cap_topl and not results:
-            note = "你有設定市值條件，但尚未有市值快照；請先按上方『更新市值』。"
-        if used["returns"] and n_days and n_topk and not results and asof is not None:
+            note = (
+                "你有設定市值條件，但尚未有市值快照；請先按上方『更新市值』。"
+            )
+        if (
+            used["returns"]
+            and n_days
+            and n_topk
+            and not results
+            and asof is not None
+        ):
             # 可能是交易日資料不足
-            note = note or "你有設定漲幅條件，但 DB 交易日資料不足；請先按上方『更新DB』補齊。"
-        if used["vol"] and v_days and v_topk and not results and asof is not None:
-            note = note or "你有設定量能提升條件，但近 2V 個交易日成交量資料可能不足；請先按上方『更新DB』補齊。"
-        if used["turn"] and t_days and t_topk and not results and asof is not None:
-            note = note or "你有設定成交值條件，但近 T 個交易日資料可能不足；請先按上方『更新DB』補齊。"
-        if used["inst_consecutive"] and c_days and not results and asof is not None:
-            note = note or "你有設定連續買超條件，但近 C 個交易日法人資料可能不足；請先按上方『更新DB』補齊。"
+            note = (
+                note
+                or "你有設定漲幅條件，但 DB 交易日資料不足；請先按上方『更新DB』補齊。"
+            )
+        if (
+            used["vol"]
+            and v_days
+            and v_topk
+            and not results
+            and asof is not None
+        ):
+            note = (
+                note
+                or "你有設定量能提升條件，但近 2V 個交易日成交量資料可能不足；請先按上方『更新DB』補齊。"
+            )
+        if (
+            used["turn"]
+            and t_days
+            and t_topk
+            and not results
+            and asof is not None
+        ):
+            note = (
+                note
+                or "你有設定成交值條件，但近 T 個交易日資料可能不足；請先按上方『更新DB』補齊。"
+            )
+        if (
+            used["inst_consecutive"]
+            and c_days
+            and not results
+            and asof is not None
+        ):
+            note = (
+                note
+                or "你有設定連續買超條件，但近 C 個交易日法人資料可能不足；請先按上方『更新DB』補齊。"
+            )
 
         return render_template(
             "strategy.html",
@@ -1457,4 +1725,6 @@ def create_app() -> Flask:
 
 if __name__ == "__main__":
     app = create_app()
-    app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "5001")), debug=True)
+    app.run(
+        host="127.0.0.1", port=int(os.environ.get("PORT", "5001")), debug=True
+    )

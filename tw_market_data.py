@@ -19,6 +19,8 @@ DEFAULT_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKi
 
 @dataclass(frozen=True)
 class DailyBar:
+    """Represent daily OHLCV data for one listed or OTC stock."""
+
     date: dt.date
     code: str
     name: str
@@ -32,6 +34,8 @@ class DailyBar:
 
 @dataclass(frozen=True)
 class InstitutionTrade:
+    """Represent one stock's institutional net trades for a trading day."""
+
     date: dt.date
     code: str
     name: str
@@ -43,14 +47,17 @@ class InstitutionTrade:
 
 
 def _to_roc_date(d: dt.date) -> str:
+    """Format a date as a slash-separated ROC calendar date."""
     return f"{d.year - 1911:03d}/{d.month:02d}/{d.day:02d}"
 
 
 def _to_roc_compact(d: dt.date) -> str:
+    """Format a date as a compact ROC calendar date."""
     return f"{d.year - 1911:03d}{d.month:02d}{d.day:02d}"
 
 
 def _roc_compact_to_date(s: str) -> dt.date:
+    """Parse a seven-digit ROC date into a Gregorian date."""
     s = str(s).strip()
     if not re.match(r"^\d{7}$", s):
         raise ValueError(f"ROC date format unexpected: {s}")
@@ -61,6 +68,7 @@ def _roc_compact_to_date(s: str) -> dt.date:
 
 
 def _parse_price(value: str) -> float | None:
+    """Parse a formatted price, returning None for unavailable values."""
     v = str(value).strip()
     if not v or v in {"--", "---", "-", "N/A"}:
         return None
@@ -72,6 +80,7 @@ def _parse_price(value: str) -> float | None:
 
 
 def _parse_int(value: str) -> int | None:
+    """Parse a formatted numeric field as an integer."""
     v = str(value).strip()
     if not v or v in {"--", "---", "-", "N/A"}:
         return None
@@ -83,6 +92,7 @@ def _parse_int(value: str) -> int | None:
 
 
 def _ssl_context() -> ssl.SSLContext:
+    """Build an HTTPS context using certifi roots when available."""
     try:
         import certifi  # type: ignore
 
@@ -103,7 +113,13 @@ def _ssl_context() -> ssl.SSLContext:
     return ctx
 
 
-def _fetch_json_any(url: str, *, timeout: int = 30, retries: int = 3, user_agent: str = DEFAULT_USER_AGENT) -> object:
+def _fetch_json_any(
+    url: str,
+    *,
+    timeout: int = 30,
+    retries: int = 3,
+    user_agent: str = DEFAULT_USER_AGENT,
+) -> object:
     """Like _fetch_json, but allows non-dict JSON payloads (e.g. list from OpenAPI)."""
 
     last_err: Exception | None = None
@@ -112,8 +128,12 @@ def _fetch_json_any(url: str, *, timeout: int = 30, retries: int = 3, user_agent
 
     for attempt in range(retries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": user_agent})
-            with urllib.request.urlopen(req, timeout=timeout, context=context) as resp:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": user_agent}
+            )
+            with urllib.request.urlopen(
+                req, timeout=timeout, context=context
+            ) as resp:
                 raw = resp.read()
             return json.loads(raw.decode("utf-8", errors="replace"))
         except ssl.SSLCertVerificationError as e:
@@ -122,7 +142,11 @@ def _fetch_json_any(url: str, *, timeout: int = 30, retries: int = 3, user_agent
                 context = ssl._create_unverified_context()  # noqa: S501
                 continue
             break
-        except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError) as e:
+        except (
+            urllib.error.URLError,
+            urllib.error.HTTPError,
+            json.JSONDecodeError,
+        ) as e:
             last_err = e
             if attempt == retries - 1:
                 break
@@ -136,15 +160,26 @@ def _fetch_json_any(url: str, *, timeout: int = 30, retries: int = 3, user_agent
     raise RuntimeError(f"抓取失敗: {url} ({last_err})")
 
 
-def _fetch_json(url: str, *, timeout: int = 30, retries: int = 3, user_agent: str = DEFAULT_USER_AGENT) -> dict:
+def _fetch_json(
+    url: str,
+    *,
+    timeout: int = 30,
+    retries: int = 3,
+    user_agent: str = DEFAULT_USER_AGENT,
+) -> dict:
+    """Fetch a JSON object with retries and verified HTTPS by default."""
     last_err: Exception | None = None
     context = _ssl_context()
     insecure_allowed = os.environ.get("STOCK_SCREENER_INSECURE") == "1"
 
     for attempt in range(retries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": user_agent})
-            with urllib.request.urlopen(req, timeout=timeout, context=context) as resp:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": user_agent}
+            )
+            with urllib.request.urlopen(
+                req, timeout=timeout, context=context
+            ) as resp:
                 raw = resp.read()
             return json.loads(raw.decode("utf-8", errors="replace"))
         except ssl.SSLCertVerificationError as e:
@@ -153,7 +188,11 @@ def _fetch_json(url: str, *, timeout: int = 30, retries: int = 3, user_agent: st
                 context = ssl._create_unverified_context()  # noqa: S501
                 continue
             break
-        except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError) as e:
+        except (
+            urllib.error.URLError,
+            urllib.error.HTTPError,
+            json.JSONDecodeError,
+        ) as e:
             last_err = e
             if attempt == retries - 1:
                 break
@@ -167,7 +206,10 @@ def _fetch_json(url: str, *, timeout: int = 30, retries: int = 3, user_agent: st
     raise RuntimeError(f"抓取失敗: {url} ({last_err})")
 
 
-def _load_or_fetch_json(cache_dir: str, cache_key: str, url: str, *, use_cache: bool) -> dict:
+def _load_or_fetch_json(
+    cache_dir: str, cache_key: str, url: str, *, use_cache: bool
+) -> dict:
+    """Load a cached JSON object or fetch and atomically cache it."""
     os.makedirs(cache_dir, exist_ok=True)
     path = os.path.join(cache_dir, f"{cache_key}.json")
     if use_cache and os.path.exists(path):
@@ -182,7 +224,10 @@ def _load_or_fetch_json(cache_dir: str, cache_key: str, url: str, *, use_cache: 
     return payload
 
 
-def _load_or_fetch_json_any(cache_dir: str, cache_key: str, url: str, *, use_cache: bool) -> object:
+def _load_or_fetch_json_any(
+    cache_dir: str, cache_key: str, url: str, *, use_cache: bool
+) -> object:
+    """Load or fetch cached JSON that may contain a non-object payload."""
     os.makedirs(cache_dir, exist_ok=True)
     path = os.path.join(cache_dir, f"{cache_key}.json")
     if use_cache and os.path.exists(path):
@@ -198,24 +243,32 @@ def _load_or_fetch_json_any(cache_dir: str, cache_key: str, url: str, *, use_cac
 
 
 def _twse_daily_url(d: dt.date) -> str:
+    """Build the TWSE daily-prices endpoint URL for a date."""
     return f"https://www.twse.com.tw/exchangeReport/MI_INDEX?response=json&date={d:%Y%m%d}&type=ALL"
 
 
 def _tpex_daily_url(d: dt.date) -> str:
+    """Build the TPEx daily-prices endpoint URL for a date."""
     roc = urllib.parse.quote(_to_roc_date(d))
     return f"https://www.tpex.org.tw/web/stock/aftertrading/daily_close_quotes/stk_quote_result.php?l=zh-tw&o=json&d={roc}&s=0,asc,0"
 
 
 def _tpex_openapi_daily_url() -> str:
-    return "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
+    """Return the TPEx latest daily-prices OpenAPI URL."""
+    return (
+        "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
+    )
 
 
 def _twse_openapi_company_basic_url() -> str:
+    """Return the TWSE company basic-information OpenAPI URL."""
     return "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
 
 
 @dataclass(frozen=True)
 class CompanyShareInfo:
+    """Store a listed company's name and issued ordinary-share count."""
+
     code: str
     name: str
     issued_shares: int
@@ -226,12 +279,18 @@ def fetch_twse_company_share_info(
     cache_dir: str,
     use_cache: bool = True,
 ) -> tuple[str | None, list[CompanyShareInfo]]:
-    """抓取上市公司基本資料（含已發行普通股數）。
+    """Fetch listed-company details, including issued ordinary shares.
 
-    回傳 (出表日期, rows)。出表日期為 ROC compact (例如 1150427)。
+    Return the publication date and company rows. The date uses compact ROC
+    notation, such as `1150427`.
     """
 
-    payload = _load_or_fetch_json_any(cache_dir, "twse_company_basic", _twse_openapi_company_basic_url(), use_cache=use_cache)
+    payload = _load_or_fetch_json_any(
+        cache_dir,
+        "twse_company_basic",
+        _twse_openapi_company_basic_url(),
+        use_cache=use_cache,
+    )
     if not isinstance(payload, list) or not payload:
         return None, []
 
@@ -242,7 +301,9 @@ def fetch_twse_company_share_info(
             code = str(row.get("公司代號") or "").strip()
             if not CODE_RE.match(code):
                 continue
-            name = str(row.get("公司簡稱") or row.get("公司名稱") or "").strip()
+            name = str(
+                row.get("公司簡稱") or row.get("公司名稱") or ""
+            ).strip()
             if not name:
                 continue
             if _is_derivative_like(name):
@@ -251,7 +312,11 @@ def fetch_twse_company_share_info(
             issued = _parse_int(issued_raw)
             if issued is None or issued <= 0:
                 continue
-            out.append(CompanyShareInfo(code=code, name=name, issued_shares=int(issued)))
+            out.append(
+                CompanyShareInfo(
+                    code=code, name=name, issued_shares=int(issued)
+                )
+            )
         except Exception:
             continue
 
@@ -259,17 +324,20 @@ def fetch_twse_company_share_info(
 
 
 def _twse_t86_url(d: dt.date) -> str:
+    """Build the TWSE institutional-trading endpoint URL for a date."""
     # 三大法人買賣超日報（上市）
     return f"https://www.twse.com.tw/fund/T86?response=json&date={d:%Y%m%d}&selectType=ALL"
 
 
 def _tpex_3inst_url(d: dt.date) -> str:
+    """Build the TPEx institutional-trading endpoint URL for a date."""
     # 三大法人買賣明細資訊（上櫃）
     roc = urllib.parse.quote(_to_roc_date(d))
     return f"https://www.tpex.org.tw/web/stock/3insti/daily_trade/3itrade_hedge_result.php?l=zh-tw&d={roc}"
 
 
 def _parse_tpex_3inst(payload: dict, d: dt.date) -> list[InstitutionTrade]:
+    """Parse TPEx institutional data, ignoring stale or malformed dates."""
     if str(payload.get("stat") or "").lower() != "ok":
         return []
 
@@ -342,12 +410,14 @@ def _parse_tpex_3inst(payload: dict, d: dt.date) -> list[InstitutionTrade]:
 
 
 def _parse_twse_t86(payload: dict, d: dt.date) -> list[InstitutionTrade]:
+    """Parse a TWSE T86 response into per-stock institutional net trades."""
     if payload.get("stat") != "OK":
         return []
 
     fields = [str(x).strip() for x in payload.get("fields", [])]
 
     def idx(name: str) -> int | None:
+        """Find a TWSE field position, or None when it is absent."""
         try:
             return fields.index(name)
         except ValueError:
@@ -363,7 +433,14 @@ def _parse_twse_t86(payload: dict, d: dt.date) -> list[InstitutionTrade]:
     if None in {i_code, i_name, i_foreign, i_trust, i_dealer, i_total}:
         return []
 
-    max_i = max(int(i_code), int(i_name), int(i_foreign), int(i_trust), int(i_dealer), int(i_total))
+    max_i = max(
+        int(i_code),
+        int(i_name),
+        int(i_foreign),
+        int(i_trust),
+        int(i_dealer),
+        int(i_total),
+    )
 
     out: list[InstitutionTrade] = []
     for row in payload.get("data", []) or []:
@@ -403,6 +480,7 @@ def _parse_twse_t86(payload: dict, d: dt.date) -> list[InstitutionTrade]:
 
 
 def _is_derivative_like(name: str) -> bool:
+    """Identify likely warrants and other derivative securities by name."""
     # 保守排除典型權證/牛熊證關鍵字
     n = name.strip()
     keywords = ("權證", "牛", "熊", "購", "售")
@@ -410,6 +488,7 @@ def _is_derivative_like(name: str) -> bool:
 
 
 def _parse_twse_daily(payload: dict, d: dt.date) -> list[DailyBar]:
+    """Parse a TWSE daily market response into OHLCV bars."""
     if payload.get("stat") != "OK":
         return []
 
@@ -425,6 +504,7 @@ def _parse_twse_daily(payload: dict, d: dt.date) -> list[DailyBar]:
     fields = [str(x).strip() for x in table.get("fields", [])]
 
     def idx(name: str) -> int | None:
+        """Find a TWSE quote field position, or None if absent."""
         try:
             return fields.index(name)
         except ValueError:
@@ -458,9 +538,9 @@ def _parse_twse_daily(payload: dict, d: dt.date) -> list[DailyBar]:
         vol = _parse_int(row[i_vol])
         o = _parse_price(row[i_open])
         h = _parse_price(row[i_high])
-        l = _parse_price(row[i_low])
+        low = _parse_price(row[i_low])
         c = _parse_price(row[i_close])
-        if None in {vol, o, h, l, c}:
+        if None in {vol, o, h, low, c}:
             continue
 
         bars.append(
@@ -470,7 +550,7 @@ def _parse_twse_daily(payload: dict, d: dt.date) -> list[DailyBar]:
                 name=name,
                 open=float(o),
                 high=float(h),
-                low=float(l),
+                low=float(low),
                 close=float(c),
                 volume=int(vol),
                 market="TWSE",
@@ -480,6 +560,7 @@ def _parse_twse_daily(payload: dict, d: dt.date) -> list[DailyBar]:
 
 
 def _parse_tpex_daily(payload: dict, d: dt.date) -> list[DailyBar]:
+    """Parse a TPEx daily market response into OHLCV bars."""
     if str(payload.get("stat")).lower() != "ok":
         return []
 
@@ -502,6 +583,7 @@ def _parse_tpex_daily(payload: dict, d: dt.date) -> list[DailyBar]:
     fields = [f.strip().replace(" ", "") for f in raw_fields]
 
     def idx(name: str) -> int | None:
+        """Find a normalized TPEx quote field position, if present."""
         try:
             return fields.index(name)
         except ValueError:
@@ -526,7 +608,15 @@ def _parse_tpex_daily(payload: dict, d: dt.date) -> list[DailyBar]:
     if None in {i_code, i_name, i_vol, i_open, i_high, i_low, i_close}:
         return []
 
-    max_i = max(int(i_code), int(i_name), int(i_vol), int(i_open), int(i_high), int(i_low), int(i_close))
+    max_i = max(
+        int(i_code),
+        int(i_name),
+        int(i_vol),
+        int(i_open),
+        int(i_high),
+        int(i_low),
+        int(i_close),
+    )
 
     bars: list[DailyBar] = []
     for row in table.get("data", []):
@@ -544,9 +634,9 @@ def _parse_tpex_daily(payload: dict, d: dt.date) -> list[DailyBar]:
         vol = _parse_int(row[i_vol])
         o = _parse_price(row[i_open])
         h = _parse_price(row[i_high])
-        l = _parse_price(row[i_low])
+        low = _parse_price(row[i_low])
         c = _parse_price(row[i_close])
-        if None in {vol, o, h, l, c}:
+        if None in {vol, o, h, low, c}:
             continue
 
         bars.append(
@@ -556,7 +646,7 @@ def _parse_tpex_daily(payload: dict, d: dt.date) -> list[DailyBar]:
                 name=name,
                 open=float(o),
                 high=float(h),
-                low=float(l),
+                low=float(low),
                 close=float(c),
                 volume=int(vol),
                 market="TPEX",
@@ -572,10 +662,13 @@ def fetch_twse_daily_bars(
     cache_dir: str,
     use_cache: bool = True,
 ) -> list[DailyBar]:
+    """Fetch and parse one date of TWSE daily bars."""
     # 台股不在週六/週日交易；避免週末端點回傳前一交易日而誤寫日期
     if d.weekday() >= 5:
         return []
-    payload = _load_or_fetch_json(cache_dir, f"twse_{d:%Y%m%d}", _twse_daily_url(d), use_cache=use_cache)
+    payload = _load_or_fetch_json(
+        cache_dir, f"twse_{d:%Y%m%d}", _twse_daily_url(d), use_cache=use_cache
+    )
     return _parse_twse_daily(payload, d)
 
 
@@ -585,10 +678,13 @@ def fetch_tpex_daily_bars(
     cache_dir: str,
     use_cache: bool = True,
 ) -> list[DailyBar]:
+    """Fetch and parse one date of TPEx daily bars."""
     # 台股不在週六/週日交易；避免週末端點回前一交易日而誤寫日期
     if d.weekday() >= 5:
         return []
-    payload = _load_or_fetch_json(cache_dir, f"tpex_{d:%Y%m%d}", _tpex_daily_url(d), use_cache=use_cache)
+    payload = _load_or_fetch_json(
+        cache_dir, f"tpex_{d:%Y%m%d}", _tpex_daily_url(d), use_cache=use_cache
+    )
     return _parse_tpex_daily(payload, d)
 
 
@@ -598,10 +694,16 @@ def fetch_twse_institution_trades(
     cache_dir: str,
     use_cache: bool = True,
 ) -> list[InstitutionTrade]:
+    """Fetch and parse one date of TWSE institutional trades."""
     # 台股不在週六/週日交易；避免週末端點回傳前一交易日而誤寫日期
     if d.weekday() >= 5:
         return []
-    payload = _load_or_fetch_json(cache_dir, f"twse_t86_{d:%Y%m%d}", _twse_t86_url(d), use_cache=use_cache)
+    payload = _load_or_fetch_json(
+        cache_dir,
+        f"twse_t86_{d:%Y%m%d}",
+        _twse_t86_url(d),
+        use_cache=use_cache,
+    )
     return _parse_twse_t86(payload, d)
 
 
@@ -611,10 +713,16 @@ def fetch_tpex_institution_trades(
     cache_dir: str,
     use_cache: bool = True,
 ) -> list[InstitutionTrade]:
+    """Fetch and parse one date of TPEx institutional trades."""
     # 台股不在週六/週日交易；避免週末端點回前一交易日而誤寫日期
     if d.weekday() >= 5:
         return []
-    payload = _load_or_fetch_json(cache_dir, f"tpex_3inst_{_to_roc_compact(d)}", _tpex_3inst_url(d), use_cache=use_cache)
+    payload = _load_or_fetch_json(
+        cache_dir,
+        f"tpex_3inst_{_to_roc_compact(d)}",
+        _tpex_3inst_url(d),
+        use_cache=use_cache,
+    )
     return _parse_tpex_3inst(payload, d)
 
 
@@ -623,13 +731,16 @@ def fetch_tpex_latest_snapshot(
     cache_dir: str,
     use_cache: bool = True,
 ) -> tuple[dt.date, list[DailyBar]]:
-    """抓取 TPEx OpenAPI 的『上櫃股票行情』最新日快照。
+    """Fetch the latest OTC daily quote snapshot from the TPEx OpenAPI.
 
-    注意：此端點目前只回最新日，不支援歷史查詢。
+    This endpoint currently returns only the latest date and does not support
+    historical queries.
     """
 
     url = _tpex_openapi_daily_url()
-    payload = _load_or_fetch_json(cache_dir, "tpex_openapi_latest", url, use_cache=use_cache)
+    payload = _load_or_fetch_json(
+        cache_dir, "tpex_openapi_latest", url, use_cache=use_cache
+    )
     if not isinstance(payload, list) or not payload:
         return (dt.date.today(), [])
 
@@ -645,10 +756,10 @@ def fetch_tpex_latest_snapshot(
                 continue
             o = _parse_price(row.get("Open"))
             h = _parse_price(row.get("High"))
-            l = _parse_price(row.get("Low"))
+            low = _parse_price(row.get("Low"))
             c = _parse_price(row.get("Close"))
             v = _parse_int(row.get("TradingShares"))
-            if None in {o, h, l, c, v}:
+            if None in {o, h, low, c, v}:
                 continue
             bars.append(
                 DailyBar(
@@ -657,7 +768,7 @@ def fetch_tpex_latest_snapshot(
                     name=name,
                     open=float(o),
                     high=float(h),
-                    low=float(l),
+                    low=float(low),
                     close=float(c),
                     volume=int(v),
                     market="TPEX",
@@ -676,26 +787,38 @@ def fetch_daily_bars(
     use_cache: bool = True,
     per_request_delay: float = 0.4,
 ) -> tuple[list[DailyBar], list[DailyBar]]:
-    """回傳 (twse_bars, tpex_bars)。若該日非交易日通常兩者都為空。"""
+    """Return TWSE and TPEx bars; both lists are usually empty on holidays."""
 
     # 台股不在週六/週日交易；直接視為非交易日
     if d.weekday() >= 5:
         return [], []
 
-    twse_payload = _load_or_fetch_json(cache_dir, f"twse_{d:%Y%m%d}", _twse_daily_url(d), use_cache=use_cache)
+    twse_payload = _load_or_fetch_json(
+        cache_dir, f"twse_{d:%Y%m%d}", _twse_daily_url(d), use_cache=use_cache
+    )
     time.sleep(per_request_delay + random.random() * 0.2)
     tpex_cache_key = f"tpex_{d:%Y%m%d}"
     tpex_url = _tpex_daily_url(d)
-    tpex_payload = _load_or_fetch_json(cache_dir, tpex_cache_key, tpex_url, use_cache=use_cache)
+    tpex_payload = _load_or_fetch_json(
+        cache_dir, tpex_cache_key, tpex_url, use_cache=use_cache
+    )
 
     # TPEx 在休市或端點異常時，可能回傳非查詢日的資料；若遇到日期不一致，嘗試繞過 cache 再抓一次
     # 以避免 cache 被「錯日資料」污染，導致後續回補永遠拿不到正確日期。
     try:
         payload_date = str(tpex_payload.get("date") or "").strip()
-        if payload_date and payload_date.isdigit() and payload_date != d.strftime("%Y%m%d"):
+        if (
+            payload_date
+            and payload_date.isdigit()
+            and payload_date != d.strftime("%Y%m%d")
+        ):
             fresh = _fetch_json(tpex_url)
             fresh_date = str(fresh.get("date") or "").strip()
-            if fresh_date and fresh_date.isdigit() and fresh_date == d.strftime("%Y%m%d"):
+            if (
+                fresh_date
+                and fresh_date.isdigit()
+                and fresh_date == d.strftime("%Y%m%d")
+            ):
                 # overwrite cache with the correct payload
                 os.makedirs(cache_dir, exist_ok=True)
                 path = os.path.join(cache_dir, f"{tpex_cache_key}.json")
@@ -708,10 +831,13 @@ def fetch_daily_bars(
         # 保守：出錯就交給 parser 判斷回空
         pass
 
-    return _parse_twse_daily(twse_payload, d), _parse_tpex_daily(tpex_payload, d)
+    return _parse_twse_daily(twse_payload, d), _parse_tpex_daily(
+        tpex_payload, d
+    )
 
 
 def iter_calendar_days_back(end_date: dt.date) -> Iterable[dt.date]:
+    """Yield calendar dates from the end date backwards without a limit."""
     cursor = end_date
     while True:
         yield cursor

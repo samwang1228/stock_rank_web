@@ -1,0 +1,8 @@
+[tool.ruff]
+line-length = 79
+target-version = "py311"
+extend-include = ["*.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "D101", "D102", "D103", "D105", "D107"]
+ignore = ["E501"]

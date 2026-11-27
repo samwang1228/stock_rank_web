@@ -9,7 +9,6 @@ from typing import Iterable
 
 from tw_market_data import DailyBar, InstitutionTrade
 
-
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 
@@ -143,6 +142,8 @@ DEFAULT_WATCHLIST = (
 
 @dataclass(frozen=True)
 class DayMeta:
+    """Store per-market bar counts and fetch time for one trading date."""
+
     date: dt.date
     twse_count: int
     tpex_count: int
@@ -150,6 +151,7 @@ class DayMeta:
 
 
 def connect(db_path: str) -> sqlite3.Connection:
+    """Open a SQLite connection with row access by column name."""
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
     conn = sqlite3.connect(db_path, detect_types=sqlite3.PARSE_DECLTYPES)
     conn.row_factory = sqlite3.Row
@@ -157,10 +159,16 @@ def connect(db_path: str) -> sqlite3.Connection:
 
 
 def init_db(conn: sqlite3.Connection) -> None:
+    """Create database tables and apply lightweight schema migrations."""
     conn.executescript(SCHEMA)
-    inst_fetch_columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(inst_fetch_meta)")}
+    inst_fetch_columns = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(inst_fetch_meta)")
+    }
     if "status" not in inst_fetch_columns:
-        conn.execute("ALTER TABLE inst_fetch_meta ADD COLUMN status TEXT NOT NULL DEFAULT 'updated'")
+        conn.execute(
+            "ALTER TABLE inst_fetch_meta ADD COLUMN status TEXT NOT NULL DEFAULT 'updated'"
+        )
 
     # Reconcile legacy zero-count attempts against the rows actually stored.
     conn.execute(
@@ -170,9 +178,14 @@ def init_db(conn: sqlite3.Connection) -> None:
         "WHERE inst_trades.date=inst_fetch_meta.date AND inst_trades.market=inst_fetch_meta.market)"
     )
 
-    columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(market_overview)")}
+    columns = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(market_overview)")
+    }
     if "margin_market_value" not in columns:
-        conn.execute("ALTER TABLE market_overview ADD COLUMN margin_market_value INTEGER")
+        conn.execute(
+            "ALTER TABLE market_overview ADD COLUMN margin_market_value INTEGER"
+        )
     for column in (
         "financing_change_00631l",
         "securities_change_00631l",
@@ -180,7 +193,9 @@ def init_db(conn: sqlite3.Connection) -> None:
         "securities_change_0050",
     ):
         if column not in columns:
-            conn.execute(f"ALTER TABLE market_overview ADD COLUMN {column} INTEGER")
+            conn.execute(
+                f"ALTER TABLE market_overview ADD COLUMN {column} INTEGER"
+            )
     initialized = conn.execute(
         "SELECT 1 FROM watchlist_meta WHERE key='defaults_initialized' LIMIT 1"
     ).fetchone()
@@ -196,18 +211,33 @@ def init_db(conn: sqlite3.Connection) -> None:
 
 
 def _date_to_str(d: dt.date) -> str:
+    """Serialize a date as an ISO-8601 database key."""
     return d.isoformat()
 
 
 def _str_to_date(s: str) -> dt.date:
+    """Parse an ISO-8601 database date into a date object."""
     return dt.date.fromisoformat(s)
 
 
-def upsert_day(conn: sqlite3.Connection, d: dt.date, twse: list[DailyBar], tpex: list[DailyBar], fetched_at: dt.datetime) -> None:
+def upsert_day(
+    conn: sqlite3.Connection,
+    d: dt.date,
+    twse: list[DailyBar],
+    tpex: list[DailyBar],
+    fetched_at: dt.datetime,
+) -> None:
+    """Store one day's TWSE and TPEX bars and refresh its metadata."""
     upsert_bars(conn, d, twse + tpex, fetched_at=fetched_at)
 
 
-def upsert_bars(conn: sqlite3.Connection, d: dt.date, bars: list[DailyBar], *, fetched_at: dt.datetime) -> None:
+def upsert_bars(
+    conn: sqlite3.Connection,
+    d: dt.date,
+    bars: list[DailyBar],
+    *,
+    fetched_at: dt.datetime,
+) -> None:
     """Upsert bars for a date, then recompute day_meta counts from DB.
 
     This allows syncing TWSE/TPEX independently without accidentally resetting the other market's counts.
@@ -216,17 +246,20 @@ def upsert_bars(conn: sqlite3.Connection, d: dt.date, bars: list[DailyBar], *, f
     date_s = _date_to_str(d)
     with conn:
         if bars:
-            rows = [(
-                date_s,
-                b.code,
-                b.name,
-                b.market,
-                float(b.open),
-                float(b.high),
-                float(b.low),
-                float(b.close),
-                int(b.volume),
-            ) for b in bars]
+            rows = [
+                (
+                    date_s,
+                    b.code,
+                    b.name,
+                    b.market,
+                    float(b.open),
+                    float(b.high),
+                    float(b.low),
+                    float(b.close),
+                    int(b.volume),
+                )
+                for b in bars
+            ]
 
             conn.executemany(
                 "INSERT INTO bars(date, code, name, market, open, high, low, close, volume) VALUES(?,?,?,?,?,?,?,?,?) "
@@ -236,14 +269,22 @@ def upsert_bars(conn: sqlite3.Connection, d: dt.date, bars: list[DailyBar], *, f
             )
 
         counts = {"TWSE": 0, "TPEX": 0}
-        cur = conn.execute("SELECT market, COUNT(*) AS cnt FROM bars WHERE date=? GROUP BY market", (date_s,))
+        cur = conn.execute(
+            "SELECT market, COUNT(*) AS cnt FROM bars WHERE date=? GROUP BY market",
+            (date_s,),
+        )
         for r in cur.fetchall():
             counts[str(r["market"])] = int(r["cnt"])
 
         conn.execute(
             "INSERT INTO day_meta(date, twse_count, tpex_count, fetched_at) VALUES(?,?,?,?) "
             "ON CONFLICT(date) DO UPDATE SET twse_count=excluded.twse_count, tpex_count=excluded.tpex_count, fetched_at=excluded.fetched_at",
-            (date_s, int(counts.get("TWSE", 0)), int(counts.get("TPEX", 0)), fetched_at.isoformat(timespec="seconds")),
+            (
+                date_s,
+                int(counts.get("TWSE", 0)),
+                int(counts.get("TPEX", 0)),
+                fetched_at.isoformat(timespec="seconds"),
+            ),
         )
 
 
@@ -259,17 +300,20 @@ def upsert_bars_partial(conn: sqlite3.Connection, bars: list[DailyBar]) -> int:
         return 0
 
     with conn:
-        rows = [(
-            _date_to_str(b.date),
-            b.code,
-            b.name,
-            b.market,
-            float(b.open),
-            float(b.high),
-            float(b.low),
-            float(b.close),
-            int(b.volume),
-        ) for b in bars]
+        rows = [
+            (
+                _date_to_str(b.date),
+                b.code,
+                b.name,
+                b.market,
+                float(b.open),
+                float(b.high),
+                float(b.low),
+                float(b.close),
+                int(b.volume),
+            )
+            for b in bars
+        ]
 
         conn.executemany(
             "INSERT INTO bars(date, code, name, market, open, high, low, close, volume) VALUES(?,?,?,?,?,?,?,?,?) "
@@ -285,20 +329,24 @@ def upsert_institution_trades(
     d: dt.date,
     trades: list[InstitutionTrade],
 ) -> None:
+    """Insert or update institutional net trades for one market date."""
     date_s = _date_to_str(d)
     with conn:
         if not trades:
             return
-        rows = [(
-            date_s,
-            t.code,
-            t.name,
-            t.market,
-            int(t.foreign_net),
-            int(t.trust_net),
-            int(t.dealer_net),
-            int(t.total_net),
-        ) for t in trades]
+        rows = [
+            (
+                date_s,
+                t.code,
+                t.name,
+                t.market,
+                int(t.foreign_net),
+                int(t.trust_net),
+                int(t.dealer_net),
+                int(t.total_net),
+            )
+            for t in trades
+        ]
         conn.executemany(
             "INSERT INTO inst_trades(date, code, name, market, foreign_net, trust_net, dealer_net, total_net) VALUES(?,?,?,?,?,?,?,?) "
             "ON CONFLICT(date, code) DO UPDATE SET "
@@ -308,12 +356,20 @@ def upsert_institution_trades(
 
 
 def has_day(conn: sqlite3.Connection, d: dt.date) -> bool:
-    cur = conn.execute("SELECT 1 FROM day_meta WHERE date=?", (_date_to_str(d),))
+    """Return whether the database contains metadata for a trading date."""
+    cur = conn.execute(
+        "SELECT 1 FROM day_meta WHERE date=?", (_date_to_str(d),)
+    )
     return cur.fetchone() is not None
 
 
-def list_trading_dates(conn: sqlite3.Connection, limit: int | None = None, *, desc: bool = False) -> list[dt.date]:
-    sql = "SELECT date FROM day_meta ORDER BY date " + ("DESC" if desc else "ASC")
+def list_trading_dates(
+    conn: sqlite3.Connection, limit: int | None = None, *, desc: bool = False
+) -> list[dt.date]:
+    """Return stored trading dates in ascending or descending order."""
+    sql = "SELECT date FROM day_meta ORDER BY date " + (
+        "DESC" if desc else "ASC"
+    )
     if limit is not None:
         sql += " LIMIT ?"
         cur = conn.execute(sql, (int(limit),))
@@ -323,31 +379,60 @@ def list_trading_dates(conn: sqlite3.Connection, limit: int | None = None, *, de
 
 
 def latest_trading_date(conn: sqlite3.Connection) -> dt.date | None:
+    """Return the most recent date recorded in trading-day metadata."""
     cur = conn.execute("SELECT date FROM day_meta ORDER BY date DESC LIMIT 1")
     row = cur.fetchone()
     return _str_to_date(row["date"]) if row else None
 
 
-def upsert_market_overview(conn: sqlite3.Connection, row: dict[str, object]) -> None:
+def upsert_market_overview(
+    conn: sqlite3.Connection, row: dict[str, object]
+) -> None:
     """Upsert one calendar date; unavailable sources remain NULL."""
     columns = (
-        "date", "index_open", "index_high", "index_low", "index_close", "index_volume",
-        "margin_maintenance", "margin_market_value", "financing_balance", "financing_change", "foreign_net",
-        "trust_net", "dealer_net", "futures_short_total", "futures_short_change", "vixtwn",
-        "financing_change_00631l", "securities_change_00631l", "financing_change_0050", "securities_change_0050",
-        "fetched_at", "source_status",
+        "date",
+        "index_open",
+        "index_high",
+        "index_low",
+        "index_close",
+        "index_volume",
+        "margin_maintenance",
+        "margin_market_value",
+        "financing_balance",
+        "financing_change",
+        "foreign_net",
+        "trust_net",
+        "dealer_net",
+        "futures_short_total",
+        "futures_short_change",
+        "vixtwn",
+        "financing_change_00631l",
+        "securities_change_00631l",
+        "financing_change_0050",
+        "securities_change_0050",
+        "fetched_at",
+        "source_status",
     )
     values = tuple(row.get(column) for column in columns)
     with conn:
         conn.execute(
-            "INSERT INTO market_overview(" + ",".join(columns) + ") VALUES(" + ",".join("?" for _ in columns) + ") "
+            "INSERT INTO market_overview("
+            + ",".join(columns)
+            + ") VALUES("
+            + ",".join("?" for _ in columns)
+            + ") "
             "ON CONFLICT(date) DO UPDATE SET "
-            + ",".join(f"{column}=excluded.{column}" for column in columns[1:]),
+            + ",".join(
+                f"{column}=excluded.{column}" for column in columns[1:]
+            ),
             values,
         )
 
 
-def select_market_overview(conn: sqlite3.Connection, *, limit: int = 20, offset: int = 0) -> list[sqlite3.Row]:
+def select_market_overview(
+    conn: sqlite3.Connection, *, limit: int = 20, offset: int = 0
+) -> list[sqlite3.Row]:
+    """Fetch paginated market-overview rows with a valid index close."""
     return conn.execute(
         "SELECT * FROM market_overview WHERE index_close IS NOT NULL ORDER BY date DESC LIMIT ? OFFSET ?",
         (max(1, int(limit)), max(0, int(offset))),
@@ -355,16 +440,25 @@ def select_market_overview(conn: sqlite3.Connection, *, limit: int = 20, offset:
 
 
 def market_overview_dates(conn: sqlite3.Connection) -> list[dt.date]:
-    rows = conn.execute("SELECT date FROM market_overview WHERE index_close IS NOT NULL ORDER BY date ASC").fetchall()
+    """Return dates for which a market-overview index close is available."""
+    rows = conn.execute(
+        "SELECT date FROM market_overview WHERE index_close IS NOT NULL ORDER BY date ASC"
+    ).fetchall()
     return [_str_to_date(row["date"]) for row in rows]
 
 
 def latest_market_overview_date(conn: sqlite3.Connection) -> dt.date | None:
-    row = conn.execute("SELECT date FROM market_overview WHERE index_close IS NOT NULL ORDER BY date DESC LIMIT 1").fetchone()
+    """Return the newest date with a valid market-overview index close."""
+    row = conn.execute(
+        "SELECT date FROM market_overview WHERE index_close IS NOT NULL ORDER BY date DESC LIMIT 1"
+    ).fetchone()
     return _str_to_date(row["date"]) if row else None
 
 
-def prune_to_last_n_days(conn: sqlite3.Connection, keep_trading_days: int) -> None:
+def prune_to_last_n_days(
+    conn: sqlite3.Connection, keep_trading_days: int
+) -> None:
+    """Remove bars, institutional trades, and metadata older than the limit."""
     dates = list_trading_dates(conn, desc=True)
     # Guardrail: never prune when DB has fewer than the target days.
     # This prevents partial sync/crash from deleting most historical data.
@@ -372,7 +466,6 @@ def prune_to_last_n_days(conn: sqlite3.Connection, keep_trading_days: int) -> No
         return
     if len(dates) == keep_trading_days:
         return
-    keep_set = {_date_to_str(d) for d in dates[:keep_trading_days]}
     with conn:
         conn.execute(
             "DELETE FROM bars WHERE date NOT IN (SELECT date FROM day_meta ORDER BY date DESC LIMIT ?)",
@@ -392,6 +485,8 @@ def prune_to_last_n_days(conn: sqlite3.Connection, keep_trading_days: int) -> No
 
 @dataclass(frozen=True)
 class BarRow:
+    """Represent one stored daily OHLCV bar."""
+
     date: dt.date
     open: float
     high: float
@@ -400,7 +495,10 @@ class BarRow:
     volume: int
 
 
-def get_last_n_bars_for_code(conn: sqlite3.Connection, code: str, n: int) -> list[BarRow]:
+def get_last_n_bars_for_code(
+    conn: sqlite3.Connection, code: str, n: int
+) -> list[BarRow]:
+    """Fetch up to N most recent bars for a stock in chronological order."""
     n_i = int(n)
     if n_i <= 0:
         return []
@@ -425,7 +523,10 @@ def get_last_n_bars_for_code(conn: sqlite3.Connection, code: str, n: int) -> lis
     return out
 
 
-def get_bars_for_code(conn: sqlite3.Connection, code: str, dates: Iterable[dt.date] | None = None) -> list[BarRow]:
+def get_bars_for_code(
+    conn: sqlite3.Connection, code: str, dates: Iterable[dt.date] | None = None
+) -> list[BarRow]:
+    """Fetch all bars for a stock or only bars on the requested dates."""
     if dates is None:
         cur = conn.execute(
             "SELECT date, open, high, low, close, volume FROM bars WHERE code=? ORDER BY date ASC",
@@ -457,19 +558,27 @@ def get_bars_for_code(conn: sqlite3.Connection, code: str, dates: Iterable[dt.da
 
 
 def get_code_name(conn: sqlite3.Connection, code: str) -> str | None:
-    cur = conn.execute("SELECT name FROM bars WHERE code=? ORDER BY date DESC LIMIT 1", (code,))
+    """Return the latest stored company name for a stock code."""
+    cur = conn.execute(
+        "SELECT name FROM bars WHERE code=? ORDER BY date DESC LIMIT 1",
+        (code,),
+    )
     row = cur.fetchone()
     return str(row["name"]) if row else None
 
 
 def list_watchlist(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Return saved watchlist entries in their configured display order."""
     return conn.execute(
         "SELECT code, name FROM watchlist ORDER BY sort_order ASC, code ASC"
     ).fetchall()
 
 
 def add_watchlist_code(conn: sqlite3.Connection, code: str, name: str) -> None:
-    row = conn.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 AS next_order FROM watchlist").fetchone()
+    """Add a stock to the watchlist without duplicating an existing entry."""
+    row = conn.execute(
+        "SELECT COALESCE(MAX(sort_order), 0) + 1 AS next_order FROM watchlist"
+    ).fetchone()
     with conn:
         conn.execute(
             "INSERT OR IGNORE INTO watchlist(code, name, sort_order) VALUES(?,?,?)",
@@ -478,11 +587,15 @@ def add_watchlist_code(conn: sqlite3.Connection, code: str, name: str) -> None:
 
 
 def delete_watchlist_code(conn: sqlite3.Connection, code: str) -> None:
+    """Remove a stock code from the watchlist."""
     with conn:
         conn.execute("DELETE FROM watchlist WHERE code=?", (code,))
 
 
-def select_closes_for_dates(conn: sqlite3.Connection, dates: list[dt.date]) -> list[sqlite3.Row]:
+def select_closes_for_dates(
+    conn: sqlite3.Connection, dates: list[dt.date]
+) -> list[sqlite3.Row]:
+    """Fetch close prices for all stocks on the requested dates."""
     if not dates:
         return []
     ds = [_date_to_str(d) for d in dates]
@@ -494,7 +607,10 @@ def select_closes_for_dates(conn: sqlite3.Connection, dates: list[dt.date]) -> l
     return cur.fetchall()
 
 
-def select_close_volume_for_dates(conn: sqlite3.Connection, dates: list[dt.date]) -> list[sqlite3.Row]:
+def select_close_volume_for_dates(
+    conn: sqlite3.Connection, dates: list[dt.date]
+) -> list[sqlite3.Row]:
+    """Fetch close prices and volumes for all stocks on the requested dates."""
     if not dates:
         return []
     ds = [_date_to_str(d) for d in dates]
@@ -506,8 +622,13 @@ def select_close_volume_for_dates(conn: sqlite3.Connection, dates: list[dt.date]
     return cur.fetchall()
 
 
-def select_closes_for_last_n_trading_days(conn: sqlite3.Connection, n: int) -> list[sqlite3.Row]:
-    cur_dates = conn.execute("SELECT date FROM day_meta ORDER BY date DESC LIMIT ?", (int(n),)).fetchall()
+def select_closes_for_last_n_trading_days(
+    conn: sqlite3.Connection, n: int
+) -> list[sqlite3.Row]:
+    """Fetch stock closes across the latest N trading dates."""
+    cur_dates = conn.execute(
+        "SELECT date FROM day_meta ORDER BY date DESC LIMIT ?", (int(n),)
+    ).fetchall()
     dates = [_str_to_date(r["date"]) for r in cur_dates]
     dates.sort()
     return select_closes_for_dates(conn, dates)
@@ -520,10 +641,10 @@ def select_institution_net_buy_rank(
     inst: str,
     limit: int = 200,
 ) -> tuple[list[sqlite3.Row], list[dt.date]]:
-    """回傳 (rows, used_dates)。
+    """Return ranked net-buy rows and the trading dates used.
 
-    rows 欄位：code, name, net
-    used_dates：本次彙總使用到的交易日（asc）
+    Each row contains `code`, `name`, and `net`. Dates are returned in
+    ascending order.
     """
 
     inst = (inst or "").strip().lower()
@@ -542,7 +663,9 @@ def select_institution_net_buy_rank(
     if days_i <= 0:
         raise ValueError("days must be positive")
 
-    cur_dates = conn.execute("SELECT date FROM day_meta ORDER BY date DESC LIMIT ?", (days_i,)).fetchall()
+    cur_dates = conn.execute(
+        "SELECT date FROM day_meta ORDER BY date DESC LIMIT ?", (days_i,)
+    ).fetchall()
     used_dates = [_str_to_date(r["date"]) for r in cur_dates]
     used_dates.sort()
     if not used_dates:
@@ -577,7 +700,7 @@ def select_institution_consecutive_buy(
     days: int,
     inst: str,
 ) -> list[sqlite3.Row]:
-    """回傳 day_meta 最新 N 個交易日每天都買超的上市股票。"""
+    """Return listed stocks with net buys on each of the latest N trading days."""
 
     inst = (inst or "").strip().lower()
     col_map = {
@@ -623,7 +746,10 @@ def select_institution_trades_for_code(
     code: str,
     days: int = 10,
 ) -> list[sqlite3.Row]:
-    """回傳指定股票近 N 個交易日的法人買賣超資料（日期升冪）。"""
+    """Return institutional net trades for a stock over its latest N trading days.
+
+    Results are ordered by date in ascending order.
+    """
 
     days_i = int(days)
     if days_i <= 0:
@@ -652,10 +778,10 @@ def select_institution_net_buy_rank_full(
     market: str,
     limit: int = 200,
 ) -> tuple[list[sqlite3.Row], list[dt.date]]:
-    """回傳 (rows, used_dates)。
+    """Return ranked market-wide net-buy rows and the dates used.
 
-    rows 欄位：code, name, foreign_net, trust_net, dealer_net, total_net, sort_net
-    used_dates：本次彙總使用到的交易日（asc）
+    Rows include each institution's net amount and the selected sort amount;
+    dates are returned in ascending order.
     """
 
     market = str(market or "").strip().upper()
@@ -678,7 +804,9 @@ def select_institution_net_buy_rank_full(
     if days_i <= 0:
         raise ValueError("days must be positive")
 
-    cur_dates = conn.execute("SELECT date FROM day_meta ORDER BY date DESC LIMIT ?", (days_i,)).fetchall()
+    cur_dates = conn.execute(
+        "SELECT date FROM day_meta ORDER BY date DESC LIMIT ?", (days_i,)
+    ).fetchall()
     used_dates = [_str_to_date(r["date"]) for r in cur_dates]
     used_dates.sort()
     if not used_dates:
@@ -718,9 +846,9 @@ def upsert_market_caps(
     rows: list[tuple[str, str, int, float, int]],
     fetched_at: dt.datetime,
 ) -> None:
-    """寫入一個 asof_date 的市值快照。
+    """Store a market-cap snapshot for the given date.
 
-    rows: (code, name, issued_shares, close, market_cap)
+    Each row contains `(code, name, issued_shares, close, market_cap)`.
     """
 
     asof_s = _date_to_str(asof_date)
@@ -729,23 +857,39 @@ def upsert_market_caps(
         conn.execute(
             "INSERT INTO market_cap_meta(asof_date, company_info_date, fetched_at) VALUES(?,?,?) "
             "ON CONFLICT(asof_date) DO UPDATE SET company_info_date=excluded.company_info_date, fetched_at=excluded.fetched_at",
-            (asof_s, company_info_date, fetched_at.isoformat(timespec="seconds")),
+            (
+                asof_s,
+                company_info_date,
+                fetched_at.isoformat(timespec="seconds"),
+            ),
         )
         if not rows:
             return
         conn.executemany(
             "INSERT INTO market_caps(asof_date, code, name, issued_shares, close, market_cap) VALUES(?,?,?,?,?,?)",
-            [(asof_s, code, name, int(shares), float(close), int(mcap)) for (code, name, shares, close, mcap) in rows],
+            [
+                (asof_s, code, name, int(shares), float(close), int(mcap))
+                for (code, name, shares, close, mcap) in rows
+            ],
         )
 
 
 def latest_market_cap_date(conn: sqlite3.Connection) -> dt.date | None:
-    row = conn.execute("SELECT asof_date FROM market_cap_meta ORDER BY asof_date DESC LIMIT 1").fetchone()
+    """Return the newest date with a saved market-cap snapshot."""
+    row = conn.execute(
+        "SELECT asof_date FROM market_cap_meta ORDER BY asof_date DESC LIMIT 1"
+    ).fetchone()
     return _str_to_date(row["asof_date"]) if row else None
 
 
-def get_market_cap_meta(conn: sqlite3.Connection, asof_date: dt.date) -> sqlite3.Row | None:
-    row = conn.execute("SELECT * FROM market_cap_meta WHERE asof_date=?", (_date_to_str(asof_date),)).fetchone()
+def get_market_cap_meta(
+    conn: sqlite3.Connection, asof_date: dt.date
+) -> sqlite3.Row | None:
+    """Fetch snapshot metadata for a market-cap date."""
+    row = conn.execute(
+        "SELECT * FROM market_cap_meta WHERE asof_date=?",
+        (_date_to_str(asof_date),),
+    ).fetchone()
     return row
 
 
@@ -755,6 +899,7 @@ def select_market_cap_top(
     asof_date: dt.date,
     limit: int = 200,
 ) -> list[sqlite3.Row]:
+    """Return the largest market-cap stocks for a snapshot date."""
     cur = conn.execute(
         "SELECT code, name, issued_shares, close, market_cap FROM market_caps WHERE asof_date=? ORDER BY market_cap DESC, code ASC LIMIT ?",
         (_date_to_str(asof_date), int(limit)),
@@ -762,7 +907,10 @@ def select_market_cap_top(
     return cur.fetchall()
 
 
-def resolve_watchlist_code(conn: sqlite3.Connection, query: str) -> tuple[str | None, str | None]:
+def resolve_watchlist_code(
+    conn: sqlite3.Connection, query: str
+) -> tuple[str | None, str | None]:
+    """Resolve a watchlist query by code or an unambiguous company name."""
     value = str(query or "").strip()
     if not value:
         return None, None
@@ -792,6 +940,7 @@ def resolve_watchlist_code(conn: sqlite3.Connection, query: str) -> tuple[str | 
 
 @contextlib.contextmanager
 def db_session(db_path: str):
+    """Yield an initialized database connection and always close it."""
     conn = connect(db_path)
     try:
         init_db(conn)

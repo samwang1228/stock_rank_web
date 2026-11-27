@@ -5,7 +5,11 @@ import random
 import time
 from typing import Callable
 
-from stock_db import prune_to_last_n_days, upsert_bars, upsert_institution_trades
+from stock_db import (
+    prune_to_last_n_days,
+    upsert_bars,
+    upsert_institution_trades,
+)
 from tw_market_data import (
     fetch_daily_bars,
     fetch_tpex_daily_bars,
@@ -26,21 +30,28 @@ def sync_last_n_trading_days(
     per_day_delay: float = 1.2,
     on_log: Callable[[str], None] | None = None,
 ) -> dt.date:
-    """確保 DB 內有最近 keep_trading_days 個交易日資料；缺的會自動補齊（增量）。"""
+    """Ensure recent trading-day data exists, fetching missing dates incrementally."""
 
     if end_date is None:
         end_date = dt.date.today()
 
     def log(msg: str) -> None:
+        """Send a synchronization message to the optional log callback."""
         if on_log:
             on_log(msg)
 
     # 清除誤存的週末資料（台股不在週末交易）
     log("清理 DB：刪除週六/週日的資料（若有）")
     with conn:
-        conn.execute("DELETE FROM bars WHERE strftime('%w', date) IN ('0','6')")
-        conn.execute("DELETE FROM day_meta WHERE strftime('%w', date) IN ('0','6')")
-        conn.execute("DELETE FROM inst_trades WHERE strftime('%w', date) IN ('0','6')")
+        conn.execute(
+            "DELETE FROM bars WHERE strftime('%w', date) IN ('0','6')"
+        )
+        conn.execute(
+            "DELETE FROM day_meta WHERE strftime('%w', date) IN ('0','6')"
+        )
+        conn.execute(
+            "DELETE FROM inst_trades WHERE strftime('%w', date) IN ('0','6')"
+        )
 
     # 清除「疑似休市日誤寫」：TWSE=0 但 TPEX>0。
     # 實務上台股休市多半兩市場同步；若出現 TPEX-only，通常是 TPEx 端點回前一交易日資料造成。
@@ -58,6 +69,7 @@ def sync_last_n_trading_days(
             conn.execute("DELETE FROM day_meta WHERE date=?", (ds,))
 
     def day_counts(d: dt.date) -> tuple[int, int] | None:
+        """Return the stored TWSE and TPEX bar counts for a date."""
         row = conn.execute(
             "SELECT twse_count, tpex_count FROM day_meta WHERE date=?",
             (d.isoformat(),),
@@ -67,6 +79,7 @@ def sync_last_n_trading_days(
         return int(row["twse_count"]), int(row["tpex_count"])
 
     def has_inst_trades(d: dt.date, *, market: str) -> bool:
+        """Check whether institutional rows exist for a market and date."""
         row = conn.execute(
             "SELECT 1 FROM inst_trades WHERE date=? AND market=? LIMIT 1",
             (d.isoformat(), str(market).upper()),
@@ -74,6 +87,7 @@ def sync_last_n_trading_days(
         return row is not None
 
     def inst_attempted(d: dt.date, *, market: str) -> bool:
+        """Return whether an institutional fetch is already complete."""
         market_u = str(market).upper()
         row = conn.execute(
             "SELECT count, status FROM inst_fetch_meta WHERE date=? AND market=? LIMIT 1",
@@ -96,8 +110,11 @@ def sync_last_n_trading_days(
         return False
 
     def mark_inst_attempt(d: dt.date, *, market: str, count: int) -> None:
+        """Persist institutional fetch count and its completion status."""
         now_local = dt.datetime.now()
-        now_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        now_utc = dt.datetime.now(dt.timezone.utc).isoformat(
+            timespec="seconds"
+        )
         count_i = int(count)
 
         if count_i > 0:
@@ -116,6 +133,7 @@ def sync_last_n_trading_days(
             )
 
     def is_known_non_trading(d: dt.date) -> bool:
+        """Check whether a calendar date is recorded as a non-trading day."""
         row = conn.execute(
             "SELECT 1 FROM non_trading_days WHERE date=? LIMIT 1",
             (d.isoformat(),),
@@ -123,7 +141,10 @@ def sync_last_n_trading_days(
         return row is not None
 
     def mark_non_trading(d: dt.date, *, reason: str) -> None:
-        now_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        """Record that a calendar date has no market trading data."""
+        now_utc = dt.datetime.now(dt.timezone.utc).isoformat(
+            timespec="seconds"
+        )
         with conn:
             conn.execute(
                 "INSERT INTO non_trading_days(date, reason, fetched_at) VALUES(?,?,?) "
@@ -153,16 +174,24 @@ def sync_last_n_trading_days(
 
             # 法人資料只針對「最新幾天」補齊，且只嘗試一次（避免每次 sync 都重抓同一天）
             # pending 資料重試；updated 資料只記一次，不重抓。
-            if not has_inst_trades(day, market="TWSE") and not inst_attempted(day, market="TWSE"):
+            if not has_inst_trades(day, market="TWSE") and not inst_attempted(
+                day, market="TWSE"
+            ):
                 log(f"補抓法人：{day.isoformat()}（TWSE T86）")
-                inst_trades = fetch_twse_institution_trades(day, cache_dir=cache_dir, use_cache=use_cache)
+                inst_trades = fetch_twse_institution_trades(
+                    day, cache_dir=cache_dir, use_cache=use_cache
+                )
                 if inst_trades:
                     upsert_institution_trades(conn, day, inst_trades)
                 mark_inst_attempt(day, market="TWSE", count=len(inst_trades))
 
-            if not has_inst_trades(day, market="TPEX") and not inst_attempted(day, market="TPEX"):
+            if not has_inst_trades(day, market="TPEX") and not inst_attempted(
+                day, market="TPEX"
+            ):
                 log(f"補抓法人：{day.isoformat()}（TPEX 3inst）")
-                tpex_trades = fetch_tpex_institution_trades(day, cache_dir=cache_dir, use_cache=use_cache)
+                tpex_trades = fetch_tpex_institution_trades(
+                    day, cache_dir=cache_dir, use_cache=use_cache
+                )
                 if tpex_trades:
                     upsert_institution_trades(conn, day, tpex_trades)
                 mark_inst_attempt(day, market="TPEX", count=len(tpex_trades))
@@ -172,39 +201,73 @@ def sync_last_n_trading_days(
         if counts is not None:
             if counts[0] <= 0:
                 log(f"補抓行情：{day.isoformat()}（TWSE）")
-                twse = fetch_twse_daily_bars(day, cache_dir=cache_dir, use_cache=use_cache)
+                twse = fetch_twse_daily_bars(
+                    day, cache_dir=cache_dir, use_cache=use_cache
+                )
                 if twse:
-                    upsert_bars(conn, day, twse, fetched_at=dt.datetime.now(dt.timezone.utc))
+                    upsert_bars(
+                        conn,
+                        day,
+                        twse,
+                        fetched_at=dt.datetime.now(dt.timezone.utc),
+                    )
 
             if counts[1] <= 0:
                 log(f"補抓行情：{day.isoformat()}（TPEX）")
-                tpex = fetch_tpex_daily_bars(day, cache_dir=cache_dir, use_cache=use_cache)
+                tpex = fetch_tpex_daily_bars(
+                    day, cache_dir=cache_dir, use_cache=use_cache
+                )
                 if tpex:
-                    upsert_bars(conn, day, tpex, fetched_at=dt.datetime.now(dt.timezone.utc))
+                    upsert_bars(
+                        conn,
+                        day,
+                        tpex,
+                        fetched_at=dt.datetime.now(dt.timezone.utc),
+                    )
 
             counts_after = day_counts(day)
-            if counts_after is not None and counts_after[0] > 0 and counts_after[1] > 0:
+            if (
+                counts_after is not None
+                and counts_after[0] > 0
+                and counts_after[1] > 0
+            ):
                 collected.append(day)
-                log(f"寫入補缺：TWSE={counts_after[0]}、TPEX={counts_after[1]}")
+                log(
+                    f"寫入補缺：TWSE={counts_after[0]}、TPEX={counts_after[1]}"
+                )
 
-                if not has_inst_trades(day, market="TWSE") and not inst_attempted(day, market="TWSE"):
+                if not has_inst_trades(
+                    day, market="TWSE"
+                ) and not inst_attempted(day, market="TWSE"):
                     log(f"補抓法人：{day.isoformat()}（TWSE T86）")
-                    inst_trades = fetch_twse_institution_trades(day, cache_dir=cache_dir, use_cache=use_cache)
+                    inst_trades = fetch_twse_institution_trades(
+                        day, cache_dir=cache_dir, use_cache=use_cache
+                    )
                     if inst_trades:
                         upsert_institution_trades(conn, day, inst_trades)
-                    mark_inst_attempt(day, market="TWSE", count=len(inst_trades))
+                    mark_inst_attempt(
+                        day, market="TWSE", count=len(inst_trades)
+                    )
 
-                if not has_inst_trades(day, market="TPEX") and not inst_attempted(day, market="TPEX"):
+                if not has_inst_trades(
+                    day, market="TPEX"
+                ) and not inst_attempted(day, market="TPEX"):
                     log(f"補抓法人：{day.isoformat()}（TPEX 3inst）")
-                    tpex_trades = fetch_tpex_institution_trades(day, cache_dir=cache_dir, use_cache=use_cache)
+                    tpex_trades = fetch_tpex_institution_trades(
+                        day, cache_dir=cache_dir, use_cache=use_cache
+                    )
                     if tpex_trades:
                         upsert_institution_trades(conn, day, tpex_trades)
-                    mark_inst_attempt(day, market="TPEX", count=len(tpex_trades))
+                    mark_inst_attempt(
+                        day, market="TPEX", count=len(tpex_trades)
+                    )
 
             continue
 
         # 否則抓一次該日資料，補齊缺漏
-        log(f"抓取：{day.isoformat()}（{len(collected) + 1}/{keep_trading_days} 交易日）")
+        log(
+            f"抓取：{day.isoformat()}（{len(collected) + 1}/{keep_trading_days} 交易日）"
+        )
         request_delay = 0.4
         twse, tpex = fetch_daily_bars(
             day,
@@ -228,33 +291,49 @@ def sync_last_n_trading_days(
         inst_twse = []
         inst_tpex = []
         if twse and not inst_attempted(day, market="TWSE"):
-            inst_twse = fetch_twse_institution_trades(day, cache_dir=cache_dir, use_cache=use_cache)
+            inst_twse = fetch_twse_institution_trades(
+                day, cache_dir=cache_dir, use_cache=use_cache
+            )
             if inst_twse:
                 upsert_institution_trades(conn, day, inst_twse)
             mark_inst_attempt(day, market="TWSE", count=len(inst_twse))
 
         if tpex and not inst_attempted(day, market="TPEX"):
-            inst_tpex = fetch_tpex_institution_trades(day, cache_dir=cache_dir, use_cache=use_cache)
+            inst_tpex = fetch_tpex_institution_trades(
+                day, cache_dir=cache_dir, use_cache=use_cache
+            )
             if inst_tpex:
                 upsert_institution_trades(conn, day, inst_tpex)
             mark_inst_attempt(day, market="TPEX", count=len(inst_tpex))
 
         counts_after = day_counts(day)
-        if counts_after is None or (counts_after[0] <= 0 and counts_after[1] <= 0):
+        if counts_after is None or (
+            counts_after[0] <= 0 and counts_after[1] <= 0
+        ):
             continue
 
         # 額外保守：若出現 TPEX-only（TWSE=0, TPEX>0），視為誤寫，刪除並跳過
         if counts_after[0] <= 0 and counts_after[1] > 0:
-            log(f"跳過：{day.isoformat()}（疑似休市日誤寫：TWSE=0, TPEX={counts_after[1]}）")
+            log(
+                f"跳過：{day.isoformat()}（疑似休市日誤寫：TWSE=0, TPEX={counts_after[1]}）"
+            )
             with conn:
-                conn.execute("DELETE FROM bars WHERE date=?", (day.isoformat(),))
-                conn.execute("DELETE FROM inst_trades WHERE date=?", (day.isoformat(),))
-                conn.execute("DELETE FROM day_meta WHERE date=?", (day.isoformat(),))
+                conn.execute(
+                    "DELETE FROM bars WHERE date=?", (day.isoformat(),)
+                )
+                conn.execute(
+                    "DELETE FROM inst_trades WHERE date=?", (day.isoformat(),)
+                )
+                conn.execute(
+                    "DELETE FROM day_meta WHERE date=?", (day.isoformat(),)
+                )
             mark_non_trading(day, reason="tpex_only")
             continue
 
         collected.append(day)
-        log(f"寫入：TWSE={counts_after[0]}、TPEX={counts_after[1]}、T86={len(inst_twse)}、TPEX3I={len(inst_tpex)}")
+        log(
+            f"寫入：TWSE={counts_after[0]}、TPEX={counts_after[1]}、T86={len(inst_twse)}、TPEX3I={len(inst_tpex)}"
+        )
         time.sleep(per_day_delay + random.random() * 0.5)
 
     # 只保留最後 keep_trading_days 個（asc）
@@ -264,7 +343,9 @@ def sync_last_n_trading_days(
 
     start_date = collected[0]
     latest_date = collected[-1]
-    log(f"回補完成：{start_date.isoformat()} ~ {latest_date.isoformat()}（{len(collected)} 交易日）")
+    log(
+        f"回補完成：{start_date.isoformat()} ~ {latest_date.isoformat()}（{len(collected)} 交易日）"
+    )
 
     # 若上櫃歷史資料仍明顯不足，使用 yfinance 對最近區間做一次批次回補。
     # 這是主要的歷史補齊來源；TPEx 的日線端點對過去日期並不穩定。
@@ -279,11 +360,15 @@ def sync_last_n_trading_days(
             from otc_backfill import backfill_otc_ohlcv
             from tw_market_data import fetch_tpex_latest_snapshot
 
-            snapshot_date, snapshot_bars = fetch_tpex_latest_snapshot(cache_dir=cache_dir, use_cache=use_cache)
+            snapshot_date, snapshot_bars = fetch_tpex_latest_snapshot(
+                cache_dir=cache_dir, use_cache=use_cache
+            )
             codes = sorted({bar.code for bar in snapshot_bars})
             name_by_code = {bar.code: bar.name for bar in snapshot_bars}
             if codes:
-                log(f"TPEX 批次回補：{snapshot_date.isoformat()}，共 {len(codes)} 檔")
+                log(
+                    f"TPEX 批次回補：{snapshot_date.isoformat()}，共 {len(codes)} 檔"
+                )
                 grouped = backfill_otc_ohlcv(
                     codes,
                     start_date=start_date,
@@ -296,7 +381,9 @@ def sync_last_n_trading_days(
                     now_utc = dt.datetime.now(dt.timezone.utc)
                     for day, day_bars in grouped.items():
                         if day_bars:
-                            upsert_bars(conn, day, day_bars, fetched_at=now_utc)
+                            upsert_bars(
+                                conn, day, day_bars, fetched_at=now_utc
+                            )
                     log(f"TPEX 批次回補完成：{len(grouped)} 個交易日")
         except (ImportError, OSError, RuntimeError, ValueError) as exc:
             log(f"TPEX 批次回補失敗：{exc}")
