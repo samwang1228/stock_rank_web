@@ -32,6 +32,27 @@
     </script>
   {% endif %}
 
+  {% if code and risk_metrics %}
+    <div class="card">
+      <h3>風險指標</h3>
+      <table>
+        <thead>
+          <tr><th>20 日年化波動度</th><th>ATR 14</th><th>ATR／股價</th><th>20 日最大回撤</th><th>60 日最大回撤</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="num">{% if risk_metrics.volatility_20d_pct is not none %}{{ '%.2f'|format(risk_metrics.volatility_20d_pct) }}%{% else %}-{% endif %}</td>
+            <td class="num">{% if risk_metrics.atr_14 is not none %}{{ '%.2f'|format(risk_metrics.atr_14) }}{% else %}-{% endif %}</td>
+            <td class="num">{% if risk_metrics.atr_14_pct is not none %}{{ '%.2f'|format(risk_metrics.atr_14_pct) }}%{% else %}-{% endif %}</td>
+            <td class="num">{% if risk_metrics.max_drawdown_20d_pct is not none %}{{ '%.2f'|format(risk_metrics.max_drawdown_20d_pct) }}%{% else %}-{% endif %}</td>
+            <td class="num">{% if risk_metrics.max_drawdown_60d_pct is not none %}{{ '%.2f'|format(risk_metrics.max_drawdown_60d_pct) }}%{% else %}-{% endif %}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="muted">波動度為近 20 日年化標準差；ATR 使用 Wilder 14 日平滑；最大回撤以收盤價計算。</p>
+    </div>
+  {% endif %}
+
   {% if code and institution_rows %}
     <div class="card">
       <h3>近十個交易日法人買賣超（張）</h3>

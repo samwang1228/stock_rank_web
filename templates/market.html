@@ -20,6 +20,11 @@
     .industry-table tbody tr { cursor:pointer; }
     .industry-table tbody tr:hover { background:#f0f0f0; }
     .industry-note { margin:0 0 10px; }
+    .breadth-trigger { display:block; width:100%; padding:0; border:0; background:transparent; color:inherit; text-align:left; cursor:pointer; font:inherit; }
+    .breadth-trigger:hover strong { text-decoration:underline; }
+    .breadth-trigger:focus-visible { outline:2px solid #087443; outline-offset:3px; }
+    .breadth-sort { cursor:pointer; white-space:nowrap; }
+    .breadth-sort:hover { background:#e9e9e9; }
     .pager { display:flex; justify-content:center; gap:12px; padding-top:12px; }
     .pager button:disabled { opacity:.4; cursor:not-allowed; }
     @media (max-width:800px) { .market-grid { grid-template-columns:1fr; } .chart { min-height:430px; } }
@@ -40,6 +45,34 @@
   <section class="card chart" style="margin-top:12px;">
     <h3>近 60 個交易日加權指數 K 棒與成交量</h3>
     <div id="market-chart" style="height:500px;"></div>
+  </section>
+
+  <section class="card" style="margin-top:14px;">
+    <h3 style="margin:0 0 10px;">盤勢與市場廣度</h3>
+    <p class="muted" style="margin:0 0 10px;">
+      指數資料截至：{{ market_context.market_date or '無資料' }}；廣度資料截至：{{ market_context.breadth_date or '無資料' }}
+    </p>
+    <div class="market-grid">
+      <div>
+        <strong>大盤狀態：{{ market_context.regime_label }}</strong>
+        <div class="muted">
+          {% if market_context.index_close is not none %}
+            加權指數 {{ '{:,.2f}'.format(market_context.index_close) }}；
+            MA20 {% if market_context.above_ma20 is not none %}{{ '上方' if market_context.above_ma20 else '下方' }}{% else %}無資料{% endif %}；
+            MA60 {% if market_context.above_ma60 is not none %}{{ '上方' if market_context.above_ma60 else '下方' }}{% else %}無資料{% endif %}
+          {% else %}
+            尚無足夠的大盤指數資料。
+          {% endif %}
+        </div>
+      </div>
+      {% for window in (20, 60) %}
+        {% set breadth = market_context['breadth_' ~ window] %}
+        <button class="breadth-trigger" type="button" data-window="{{ window }}" aria-label="查看站上 MA{{ window }} 的股票清單">
+          <strong>站上 MA{{ window }}：{% if breadth.pct is not none %}{{ '%.1f'|format(breadth.pct) }}%{% else %}無資料{% endif %}</strong>
+          <span class="muted" style="display:block;">{{ '{:,}'.format(breadth.above_count) }} / {{ '{:,}'.format(breadth.eligible_count) }} 檔有完整樣本</span>
+        </button>
+      {% endfor %}
+    </div>
   </section>
 
   <div class="market-grid" style="margin-top:14px;">
@@ -86,6 +119,10 @@
 const chartRows = {{ chart_data|safe }};
 const previewRows = {{ rows|tojson }};
 const industryDetails = {{ industry_details|tojson }};
+const breadthStocks = {
+  20: {{ market_context.stocks_20|tojson }},
+  60: {{ market_context.stocks_60|tojson }}
+};
 const klineUrl = {{ url_for('kline')|tojson }};
 const configs = {
   margin: {title:'大盤融資維持率與融資', columns:[['date','日期'],['margin_maintenance','融資維持率'],['financing_balance','融資總額（億元）'],['financing_change','當日增減（億元）']]},
@@ -162,6 +199,56 @@ if (chartRows.length) {
 
 let activeKind = null, page = 0;
 const modal = document.getElementById('market-modal');
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, character => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[character]);
+}
+function renderBreadthDetails(window, sortWindow = '1', direction = 'desc') {
+  const rows = [...(breadthStocks[window] || [])];
+  rows.sort((a, b) => {
+    const aValue = a.returns[sortWindow];
+    const bValue = b.returns[sortWindow];
+    if (aValue === null && bValue !== null) return 1;
+    if (bValue === null && aValue !== null) return -1;
+    if (aValue !== null && bValue !== null && aValue !== bValue) {
+      return (aValue - bValue) * (direction === 'asc' ? 1 : -1);
+    }
+    return a.code.localeCompare(b.code);
+  });
+  const returnWindows = [['1','1日'],['3','3日'],['7','7日'],['14','14日'],['30','30日'],['60','60日']];
+  let html = '<div class="table-card"><table><thead><tr><th>代號</th><th>名稱</th>';
+  html += returnWindows.map(([days, label]) => {
+    const marker = sortWindow === days ? (direction === 'desc' ? ' ↓' : ' ↑') : '';
+    return `<th class="num breadth-sort" data-return-window="${days}">${label}漲幅${marker}</th>`;
+  }).join('');
+  html += '</tr></thead><tbody>';
+  if (!rows.length) {
+    html += '<tr><td colspan="8" class="muted">沒有完整均線資料的股票。</td></tr>';
+  } else {
+    html += rows.map(stock => {
+      const code = escapeHtml(stock.code);
+      const name = escapeHtml(stock.name);
+      const stockUrl = `${klineUrl}?code=${encodeURIComponent(stock.code)}`;
+      const cells = returnWindows.map(([days]) => {
+        const value = stock.returns[days];
+        if (value === null) return '<td class="num"><span class="muted">無資料</span></td>';
+        const cls = value > 0 ? 'positive' : value < 0 ? 'negative' : '';
+        const sign = value > 0 ? '+' : '';
+        return `<td class="num ${cls}">${sign}${Number(value).toFixed(2)}%</td>`;
+      }).join('');
+      return `<tr><td><a href="${stockUrl}">${code}</a></td><td><a href="${stockUrl}">${name}</a></td>${cells}</tr>`;
+    }).join('');
+  }
+  html += '</tbody></table></div>';
+  document.getElementById('modal-title').textContent = `站上 MA${window} 股票（${rows.length} 檔）`;
+  document.getElementById('modal-table').innerHTML = html;
+  document.querySelector('.pager').style.display = 'none';
+  document.querySelectorAll('.breadth-sort').forEach(header => header.addEventListener('click', () => {
+    const nextDirection = sortWindow === header.dataset.returnWindow && direction === 'desc' ? 'asc' : 'desc';
+    renderBreadthDetails(window, header.dataset.returnWindow, nextDirection);
+  }));
+}
 async function loadModal() {
   const response = await fetch(`{{ url_for('market_data_api') }}?page=${page}`);
   const payload = await response.json();
@@ -173,6 +260,11 @@ async function loadModal() {
   document.getElementById('next-page').disabled = !payload.has_next;
 }
 document.querySelectorAll('.expand').forEach(button => button.addEventListener('click', () => { activeKind=button.dataset.kind; page=0; modal.classList.add('open'); loadModal(); }));
+document.querySelectorAll('.breadth-trigger').forEach(button => button.addEventListener('click', () => {
+  activeKind = null;
+  renderBreadthDetails(button.dataset.window);
+  modal.classList.add('open');
+}));
 document.querySelector('.close').addEventListener('click', () => { modal.classList.remove('open'); document.querySelector('.pager').style.display = ''; });
 modal.addEventListener('click', event => { if (event.target === modal) { modal.classList.remove('open'); document.querySelector('.pager').style.display = ''; } });
 document.getElementById('prev-page').addEventListener('click', () => { if (page > 0) { page--; loadModal(); } });

@@ -8,6 +8,12 @@
     <p class="muted">DB 目前沒有資料，請先按上方「更新DB」。</p>
   {% endif %}
 
+  <p class="muted">
+    大盤狀態：{{ market_context.regime_label }}（指數資料 {{ market_context.market_date or '無資料' }}）；
+    MA20 廣度 {% set breadth20 = market_context.breadth_20 %}{% if breadth20.pct is not none %}{{ '%.1f'|format(breadth20.pct) }}%（{{ breadth20.above_count }}/{{ breadth20.eligible_count }}）{% else %}無資料{% endif %}；
+    MA60 廣度 {% set breadth60 = market_context.breadth_60 %}{% if breadth60.pct is not none %}{{ '%.1f'|format(breadth60.pct) }}%（{{ breadth60.above_count }}/{{ breadth60.eligible_count }}）{% else %}無資料{% endif %}
+  </p>
+
   {% if note %}
     <p class="muted">{{ note }}</p>
   {% endif %}
@@ -49,6 +55,19 @@
       <strong>市值</strong>
       <label>前L：<input type="number" name="cap_topl" value="{{ cap_topl or '' }}" placeholder="例如 200" /></label>
       <span class="muted">（需要先按上方「更新市值」建立快照）</span>
+    </div>
+    <div class="row" style="margin-top: 10px;">
+      <strong>大盤狀態</strong>
+      <label>
+        盤勢：
+        <select name="market_regime">
+          <option value="" {% if not market_regime %}selected{% endif %}>不篩選</option>
+          {% for key, label in regime_options %}
+            <option value="{{ key }}" {% if market_regime == key %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <span class="muted">（多頭：指數高於 MA20 且 MA20 高於 MA60；弱勢為反向，其餘為混合）</span>
     </div>
 
     <div class="row" style="margin-top: 12px;">

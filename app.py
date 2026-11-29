@@ -15,6 +15,7 @@ from data.tw_sector_map import TW_SECTOR_MAP
 from industry import industry as industry_map
 from market_data import sync_market_overview
 from monthly_revenue_exporter import MonthlyRevenueExporter
+from risk_analysis import calculate_stock_risk
 from stock_db import (
     add_watchlist_code,
     db_session,
@@ -157,6 +158,138 @@ def _build_industry_data(
         key=lambda row: float(row["volume_change"] or 0), reverse=True
     )
     return summary_rows, detail_rows, latest
+
+
+def _build_market_context(conn) -> dict[str, object]:
+    """Calculate index trend and stock breadth from the latest stored bars."""
+    index_rows = list(reversed(select_market_overview(conn, limit=60)))
+    index_closes = [float(row["index_close"]) for row in index_rows]
+    index_close = index_closes[-1] if index_closes else None
+    index_ma20 = _ma(index_closes, 20)
+    index_ma60 = _ma(index_closes, 60)
+
+    regime = None
+    regime_label = "資料不足"
+    if (
+        index_close is not None
+        and index_ma20 is not None
+        and index_ma60 is not None
+    ):
+        if index_close > index_ma20 and index_ma20 > index_ma60:
+            regime = "bullish"
+            regime_label = "多頭"
+        elif index_close < index_ma20 and index_ma20 < index_ma60:
+            regime = "weak"
+            regime_label = "弱勢"
+        else:
+            regime = "mixed"
+            regime_label = "混合"
+
+    trading_dates = list_trading_dates(conn, limit=61, desc=True)
+    ascending_dates = sorted(trading_dates)
+    breadth_asof = ascending_dates[-1] if ascending_dates else None
+    close_by_code_date: dict[str, dict[str, float]] = {}
+    name_by_code: dict[str, str] = {}
+    if ascending_dates:
+        for row in select_closes_for_dates(conn, ascending_dates):
+            code = str(row["code"])
+            close_by_code_date.setdefault(code, {})[str(row["date"])] = float(
+                row["close"]
+            )
+            name_by_code[code] = str(row["name"])
+
+    breadth: dict[int, dict[str, int | float | None]] = {}
+    breadth_stocks: dict[int, list[dict[str, object]]] = {}
+    return_windows = (1, 3, 7, 14, 30, 60)
+    for window in (20, 60):
+        eligible_codes: list[dict[str, object]] = []
+        window_dates = ascending_dates[-window:]
+        if not breadth_asof:
+            breadth_stocks[window] = eligible_codes
+            breadth[window] = {
+                "above_count": 0,
+                "eligible_count": 0,
+                "pct": None,
+            }
+            continue
+
+        current_date = breadth_asof.isoformat()
+        for code, history in close_by_code_date.items():
+            if current_date not in history or not all(
+                date.isoformat() in history for date in window_dates
+            ):
+                continue
+            close = history[current_date]
+            moving_average = (
+                sum(history[date.isoformat()] for date in window_dates)
+                / window
+            )
+            if close <= moving_average:
+                continue
+
+            returns = {}
+            for return_window in return_windows:
+                previous_index = len(ascending_dates) - 1 - return_window
+                if previous_index < 0:
+                    returns[str(return_window)] = None
+                    continue
+                previous_close = history.get(
+                    ascending_dates[previous_index].isoformat()
+                )
+                returns[str(return_window)] = (
+                    (close / previous_close - 1.0) * 100.0
+                    if previous_close is not None and previous_close != 0
+                    else None
+                )
+            eligible_codes.append(
+                {
+                    "code": code,
+                    "name": name_by_code.get(code, ""),
+                    "returns": returns,
+                }
+            )
+
+        eligible_codes.sort(key=lambda stock: str(stock["code"]))
+        eligible_count = sum(
+            1
+            for history in close_by_code_date.values()
+            if current_date in history
+            and all(date.isoformat() in history for date in window_dates)
+        )
+        breadth_stocks[window] = eligible_codes
+        breadth[window] = {
+            "above_count": len(eligible_codes),
+            "eligible_count": eligible_count,
+            "pct": (
+                len(eligible_codes) / eligible_count * 100.0
+                if eligible_count
+                else None
+            ),
+        }
+
+    return {
+        "market_date": index_rows[-1]["date"] if index_rows else None,
+        "index_close": index_close,
+        "index_ma20": index_ma20,
+        "index_ma60": index_ma60,
+        "above_ma20": (
+            index_close > index_ma20
+            if index_close is not None and index_ma20 is not None
+            else None
+        ),
+        "above_ma60": (
+            index_close > index_ma60
+            if index_close is not None and index_ma60 is not None
+            else None
+        ),
+        "regime": regime,
+        "regime_label": regime_label,
+        "breadth_date": breadth_asof,
+        "breadth_20": breadth[20],
+        "breadth_60": breadth[60],
+        "stocks_20": breadth_stocks[20],
+        "stocks_60": breadth_stocks[60],
+    }
 
 
 def _ma(values: list[float], window: int) -> float | None:
@@ -492,6 +625,7 @@ def create_app() -> Flask:
             industry_rows, industry_details, industry_latest = (
                 _build_industry_data(conn)
             )
+            market_context = _build_market_context(conn)
         return render_template(
             "market.html",
             latest=latest,
@@ -502,6 +636,7 @@ def create_app() -> Flask:
             industry_rows=industry_rows,
             industry_details=industry_details,
             industry_latest=industry_latest,
+            market_context=market_context,
         )
 
     @app.get("/market/data")
@@ -742,6 +877,7 @@ def create_app() -> Flask:
         code = (request.args.get("code") or "").strip()
         name = None
         plot_json = None
+        risk_metrics = None
         institution_rows = []
 
         if code:
@@ -791,6 +927,8 @@ def create_app() -> Flask:
                             # If backfill fails (no internet, rate limit, missing deps),
                             # we still render whatever data we have.
                             pass
+
+                risk_metrics = calculate_stock_risk(bars)
 
             if bars:
                 import plotly.graph_objects as go
@@ -887,6 +1025,7 @@ def create_app() -> Flask:
             code=code,
             name=name,
             plot_json=plot_json,
+            risk_metrics=risk_metrics,
             institution_rows=institution_rows,
         )
 
@@ -1435,6 +1574,8 @@ def create_app() -> Flask:
         """Filter stocks by selected criteria combined with logical AND."""
 
         asof = get_db_latest_date()
+        with db_session(db_path) as conn:
+            market_context = _build_market_context(conn)
 
         def to_int(value: str | None) -> int | None:
             """Parse a positive integer query value, or return None."""
@@ -1460,6 +1601,9 @@ def create_app() -> Flask:
         v_topk = to_int(request.args.get("v_topk"))
         t_days = to_int(request.args.get("t_days"))
         t_topk = to_int(request.args.get("t_topk"))
+        market_regime = (
+            (request.args.get("market_regime") or "").strip().lower()
+        )
 
         vol_windows = [1, 3, 5, 10, 15]
         if v_days is not None and v_days not in vol_windows:
@@ -1479,6 +1623,14 @@ def create_app() -> Flask:
         if inst is not None and inst not in inst_allowed:
             inst = None
 
+        regime_options = [
+            ("bullish", "多頭"),
+            ("mixed", "混合"),
+            ("weak", "弱勢"),
+        ]
+        if market_regime not in {key for key, _ in regime_options}:
+            market_regime = ""
+
         results: list[dict[str, object]] = []
         used = {
             "returns": bool(n_days and n_topk and asof),
@@ -1487,9 +1639,15 @@ def create_app() -> Flask:
             "inst": bool(m_days and m_topk and inst and asof),
             "inst_consecutive": bool(c_days and inst and asof),
             "cap": bool(cap_topl),
+            "market_regime": bool(market_regime),
         }
 
-        if not any(used.values()):
+        has_stock_condition = any(
+            value for key, value in used.items() if key != "market_regime"
+        )
+        if not any(used.values()) or (
+            used["market_regime"] and not has_stock_condition
+        ):
             return render_template(
                 "strategy.html",
                 asof=asof,
@@ -1507,9 +1665,16 @@ def create_app() -> Flask:
                 t_topk=t_topk,
                 turn_windows=turn_windows,
                 inst_options=inst_options,
+                market_context=market_context,
+                market_regime=market_regime,
+                regime_options=regime_options,
                 used=used,
                 rows=[],
-                note="請至少選一個條件（漲幅 / 成交值 / 量能提升 / 法人買超 / 市值）。",
+                note=(
+                    "大盤狀態需搭配至少一個個股條件。"
+                    if used["market_regime"]
+                    else "請至少選一個條件（漲幅 / 成交值 / 量能提升 / 法人買超 / 市值）。"
+                ),
             )
 
         with db_session(db_path) as conn:
@@ -1638,6 +1803,12 @@ def create_app() -> Flask:
                             r["market_cap"]
                         )
 
+            if (
+                used["market_regime"]
+                and market_context["regime"] != market_regime
+            ):
+                hard_fail = True
+
             if hard_fail:
                 results = []
             elif not code_set:
@@ -1649,8 +1820,16 @@ def create_app() -> Flask:
                     results.append(item)
 
         note = None
+        if used["market_regime"] and not results:
+            if market_context["regime"] is None:
+                note = "大盤趨勢資料不足，無法套用盤勢條件。"
+            elif market_context["regime"] != market_regime:
+                note = (
+                    f"目前大盤狀態為{market_context['regime_label']}，"
+                    "與選取條件不同。"
+                )
         if used["cap"] and cap_topl and not results:
-            note = (
+            note = note or (
                 "你有設定市值條件，但尚未有市值快照；請先按上方『更新市值』。"
             )
         if (
@@ -1715,6 +1894,9 @@ def create_app() -> Flask:
             t_topk=t_topk,
             turn_windows=turn_windows,
             inst_options=inst_options,
+            market_context=market_context,
+            market_regime=market_regime,
+            regime_options=regime_options,
             used=used,
             rows=results,
             note=note,
