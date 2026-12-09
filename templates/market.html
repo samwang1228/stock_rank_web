@@ -84,22 +84,58 @@
 
   <section class="card" style="margin-top:14px;">
     <h3 style="margin:0 0 4px;">自訂產業</h3>
-    <p class="muted industry-note">資料截至：{{ industry_latest or '尚無資料' }}；點選產業查看個股 1、3、7、14、30、60 日漲幅</p>
+    <p class="muted industry-note">資料截至：{{ industry_latest or '尚無資料' }}；點選產業查看個股 1、3、7、14、30、60 日漲幅。上漲比例以有完整期間行情的成分股為分母；相對大盤為產業中位數報酬減加權指數報酬。</p>
     <div class="industry-table">
       <table>
-        <thead><tr><th data-sort-key="sector">產業</th><th data-sort-key="available" class="num">可用檔數</th><th data-sort-key="day" class="num">成交值變化</th><th data-sort-key="3" class="num">成交值變化 3日</th><th data-sort-key="7" class="num">成交值變化 7日</th><th data-sort-key="14" class="num">成交值變化 14日</th><th data-sort-key="30" class="num">成交值變化 30日</th></tr></thead>
+        <thead>
+          <tr>
+            <th data-sort-key="sector">產業</th>
+            <th data-sort-key="available" class="num">可用檔數</th>
+            <th data-sort-key="day" class="num">成交值變化</th>
+            <th data-sort-key="3" class="num">成交值變化 3日</th>
+            <th data-sort-key="7" class="num">成交值變化 7日</th>
+            <th data-sort-key="14" class="num">成交值變化 14日</th>
+            <th data-sort-key="30" class="num">成交值變化 30日</th>
+            {% for window in (1, 7, 30) %}
+            <th data-sort-key="median{{ window }}" class="num">{{ window }}日中位數報酬</th>
+            <th data-sort-key="up{{ window }}" class="num">{{ window }}日上漲比例</th>
+            <th data-sort-key="relative{{ window }}" class="num">{{ window }}日相對大盤</th>
+            {% endfor %}
+          </tr>
+        </thead>
         <tbody>
           {% for row in industry_rows %}
-          <tr class="industry-row" data-sector="{{ row.sector }}" data-available="{{ row.available_count }}" data-day="{{ row.volume_change if row.volume_change is not none else '' }}" data-3="{{ row.avg_volume_change[3] if row.avg_volume_change[3] is not none else '' }}" data-7="{{ row.avg_volume_change[7] if row.avg_volume_change[7] is not none else '' }}" data-14="{{ row.avg_volume_change[14] if row.avg_volume_change[14] is not none else '' }}" data-30="{{ row.avg_volume_change[30] if row.avg_volume_change[30] is not none else '' }}">
+          <tr class="industry-row"
+              data-sector="{{ row.sector }}"
+              data-available="{{ row.available_count }}"
+              data-day="{{ row.volume_change if row.volume_change is not none else '' }}"
+              data-3="{{ row.avg_volume_change[3] if row.avg_volume_change[3] is not none else '' }}"
+              data-7="{{ row.avg_volume_change[7] if row.avg_volume_change[7] is not none else '' }}"
+              data-14="{{ row.avg_volume_change[14] if row.avg_volume_change[14] is not none else '' }}"
+              data-30="{{ row.avg_volume_change[30] if row.avg_volume_change[30] is not none else '' }}"
+              {% for window in (1, 7, 30) %}
+              data-median{{ window }}="{{ row.median_returns[window] if row.median_returns[window] is not none else '' }}"
+              data-up{{ window }}="{{ row.up_ratios[window] if row.up_ratios[window] is not none else '' }}"
+              data-relative{{ window }}="{{ row.relative_returns[window] if row.relative_returns[window] is not none else '' }}"
+              {% endfor %}>
             <td><strong>{{ row.sector }}</strong><br><span class="muted">{{ row.description }}</span></td>
             <td>{{ row.available_count }}/{{ row.stock_count }}</td>
             <td class="num">{% if row.volume_change is not none %}{{ '{:+.2%}'.format(row.volume_change) }}{% else %}無資料{% endif %}</td>
             {% for window in (3, 7, 14, 30) %}
             <td class="num">{% set change = row.avg_volume_change[window] %}{% if change is not none %}{{ '{:+.2%}'.format(change) }}{% else %}無資料{% endif %}</td>
             {% endfor %}
+            {% for window in (1, 7, 30) %}
+            {% set median_return = row.median_returns[window] %}
+            <td class="num">{% if median_return is not none %}{{ '{:+.2f}%'.format(median_return) }}{% else %}無資料{% endif %}</td>
+            {% set up_ratio = row.up_ratios[window] %}
+            {% set up_count = row.up_counts[window] %}
+            <td class="num">{% if up_ratio is not none %}{{ '%.1f%% (%s/%s檔)'|format(up_ratio, up_count.up, up_count.total) }}{% else %}無資料{% endif %}</td>
+            {% set relative_return = row.relative_returns[window] %}
+            <td class="num">{% if relative_return is not none %}{{ '{:+.2f} 個百分點'.format(relative_return) }}{% else %}無資料{% endif %}</td>
+            {% endfor %}
           </tr>
           {% else %}
-          <tr><td colspan="7" class="muted">尚無個股行情資料。</td></tr>
+          <tr><td colspan="16" class="muted">尚無個股行情資料。</td></tr>
           {% endfor %}
         </tbody>
       </table>

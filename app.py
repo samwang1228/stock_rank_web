@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import math
 import os
+import statistics
 import threading
 import time
 from dataclasses import dataclass
@@ -64,7 +65,7 @@ def _build_industry_data(
 ) -> tuple[
     list[dict[str, object]], dict[str, list[dict[str, object]]], dt.date | None
 ]:
-    """Aggregate sector turnover changes and constituent stock returns."""
+    """Aggregate sector turnover, returns, breadth, and index-relative returns."""
     dates = list_trading_dates(conn, limit=61, desc=True)
     if not dates:
         return [], {}, None
@@ -85,11 +86,29 @@ def _build_industry_data(
     latest_s = latest.isoformat()
     previous_s = previous.isoformat() if previous else None
     windows = (1, 3, 7, 14, 30, 60)
+    summary_windows = (1, 7, 30)
     past_by_window = {
         window: dates[window].isoformat()
         for window in windows
         if len(dates) > window
     }
+    index_closes_by_date = {
+        str(row["date"]): float(row["index_close"])
+        for row in select_market_overview(conn, limit=61)
+    }
+    index_returns = {}
+    for window in summary_windows:
+        past_date = past_by_window.get(window)
+        current_index = index_closes_by_date.get(latest_s)
+        past_index = index_closes_by_date.get(past_date or "")
+        index_returns[window] = (
+            (current_index / past_index - 1.0) * 100.0
+            if current_index is not None
+            and past_index is not None
+            and past_index != 0
+            else None
+        )
+
     summary_rows: list[dict[str, object]] = []
     detail_rows: dict[str, list[dict[str, object]]] = {}
 
@@ -97,6 +116,7 @@ def _build_industry_data(
         stocks = definition["stocks"]
         sector_value_by_date = {date.isoformat(): 0.0 for date in used_dates}
         details: list[dict[str, object]] = []
+        returns_by_window = {window: [] for window in summary_windows}
         for code, configured_name in stocks.items():
             history = by_code_date.get(code, {})
             current = history.get(latest_s)
@@ -115,6 +135,9 @@ def _build_industry_data(
                     if past and past[0] != 0
                     else None
                 )
+                window_return = returns[str(window)]
+                if window in returns_by_window and window_return is not None:
+                    returns_by_window[window].append(window_return)
             details.append(
                 {
                     "code": code,
@@ -122,6 +145,37 @@ def _build_industry_data(
                     "returns": returns,
                 }
             )
+
+        median_returns = {
+            window: (
+                statistics.median(values) if values else None
+            )
+            for window, values in returns_by_window.items()
+        }
+        up_counts = {
+            window: {
+                "up": sum(value > 0 for value in values),
+                "total": len(values),
+            }
+            for window, values in returns_by_window.items()
+        }
+        up_ratios = {
+            window: (
+                counts["up"] / counts["total"] * 100.0
+                if counts["total"]
+                else None
+            )
+            for window, counts in up_counts.items()
+        }
+        relative_returns = {
+            window: (
+                median_returns[window] - index_returns[window]
+                if median_returns[window] is not None
+                and index_returns[window] is not None
+                else None
+            )
+            for window in summary_windows
+        }
 
         latest_value = sector_value_by_date[latest_s]
         volume_changes = {
@@ -150,6 +204,10 @@ def _build_industry_data(
                     else None
                 ),
                 "avg_volume_change": volume_changes,
+                "median_returns": median_returns,
+                "up_counts": up_counts,
+                "up_ratios": up_ratios,
+                "relative_returns": relative_returns,
             }
         )
         detail_rows[sector] = details
