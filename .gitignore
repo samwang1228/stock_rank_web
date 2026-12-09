@@ -17,3 +17,7 @@ data/stock.db
 # OS
 .DS_Store
 revenue
+
+# skill files
+.agents
+skills-lock.json
