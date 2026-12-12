@@ -6,7 +6,7 @@ import datetime as dt
 import unittest
 from unittest.mock import patch
 
-from app import _build_industry_data
+from app import _add_rotation_scores, _build_industry_data, _percentile_ranks
 
 
 class BuildIndustryDataTests(unittest.TestCase):
@@ -30,7 +30,7 @@ class BuildIndustryDataTests(unittest.TestCase):
                     if date == self.dates[-1]
                     else 100.0
                 ),
-                "volume": 100,
+                "volume": 200 if date == self.dates[-1] else 100,
             }
             for code in closes_by_code
             for date in self.dates
@@ -75,6 +75,7 @@ class BuildIndustryDataTests(unittest.TestCase):
             self.assertEqual(row["up_counts"][window], {"up": 1, "total": 3})
             self.assertAlmostEqual(row["up_ratios"][window], 100 / 3)
             self.assertAlmostEqual(row["relative_returns"][window], -5.0)
+        self.assertAlmostEqual(row["turnover_heat"], 2.0)
 
     def test_relative_return_is_missing_without_aligned_index_dates(self) -> None:
         """Do not compare sector performance with a mismatched index window."""
@@ -87,6 +88,55 @@ class BuildIndustryDataTests(unittest.TestCase):
         self.assertIsNone(summary["relative_returns"][1])
         self.assertIsNone(summary["relative_returns"][7])
         self.assertIsNone(summary["relative_returns"][30])
+        self.assertIsNone(summary["rotation_score"])
+
+    def test_percentile_ranks_handle_ties_and_missing_values(self) -> None:
+        """Ties share their average rank and missing data remains unranked."""
+        scores = _percentile_ranks(
+            {"low-a": 1.0, "low-b": 1.0, "high": 3.0, "missing": None}
+        )
+
+        self.assertEqual(scores["low-a"], 25.0)
+        self.assertEqual(scores["low-b"], 25.0)
+        self.assertEqual(scores["high"], 100.0)
+        self.assertIsNone(scores["missing"])
+
+    def test_rotation_score_applies_weighted_component_percentiles(self) -> None:
+        """Combine 7/30-day momentum, breadth, and turnover ranks."""
+        rows = [
+            {
+                "sector": "momentum",
+                "relative_returns": {7: 3.0, 30: 6.0},
+                "up_ratios": {7: 50.0, 30: 50.0},
+                "turnover_heat": 0.5,
+            },
+            {
+                "sector": "participation",
+                "relative_returns": {7: 2.0, 30: 4.0},
+                "up_ratios": {7: 80.0, 30: 80.0},
+                "turnover_heat": 1.0,
+            },
+            {
+                "sector": "turnover",
+                "relative_returns": {7: 1.0, 30: 2.0},
+                "up_ratios": {7: 20.0, 30: 20.0},
+                "turnover_heat": 2.0,
+            },
+            {
+                "sector": "incomplete",
+                "relative_returns": {7: 100.0, 30: 100.0},
+                "up_ratios": {7: 100.0, 30: 100.0},
+                "turnover_heat": None,
+            },
+        ]
+
+        _add_rotation_scores(rows)
+
+        scores = {row["sector"]: row["rotation_score"] for row in rows}
+        self.assertAlmostEqual(scores["momentum"], 57.5)
+        self.assertAlmostEqual(scores["participation"], 67.5)
+        self.assertAlmostEqual(scores["turnover"], 25.0)
+        self.assertIsNone(scores["incomplete"])
 
 
 if __name__ == "__main__":

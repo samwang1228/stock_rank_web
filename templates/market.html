@@ -90,18 +90,24 @@
 
   <section class="card" style="margin-top:14px;">
     <h3 style="margin:0 0 4px;">自訂產業</h3>
-    <p class="muted industry-note">資料截至：{{ industry_latest or '尚無資料' }}；點選產業查看個股 1、3、7、14、30、60 日漲幅。上漲比例以有完整期間行情的成分股為分母；相對大盤為產業中位數報酬減加權指數報酬。</p>
+    <p class="muted industry-note">
+      資料截至：{{ industry_latest or '尚無資料' }}；點選產業查看個股 1、3、7、14、30、60 日漲幅。
+      依輪動熱度排序。輪動熱度 = 動能分數 × 40% + 參與度分數 × 35% + 成交熱度分數 × 25%；各分數為資料完整產業間的 0–100 百分位。
+      動能與參與度分別取 7、30 日相對排名平均；成交熱度為今日成交值／前 20 個交易日均值。成交值不代表資金淨流入。
+    </p>
     <div class="industry-table">
       <table>
         <thead>
           <tr>
             <th data-sort-key="sector">產業</th>
+            <th data-sort-key="rotation" class="num">輪動熱度（0–100）</th>
             <th data-sort-key="available" class="num">可用檔數</th>
             <th data-sort-key="day" class="num">成交值變化</th>
             <th data-sort-key="3" class="num">成交值變化 3日</th>
             <th data-sort-key="7" class="num">成交值變化 7日</th>
             <th data-sort-key="14" class="num">成交值變化 14日</th>
             <th data-sort-key="30" class="num">成交值變化 30日</th>
+            <th data-sort-key="turnoverHeat" class="num">成交熱度（今日／前20日均）</th>
             {% for window in (1, 7, 30) %}
             <th data-sort-key="median{{ window }}" class="num">{{ window }}日中位數報酬</th>
             <th data-sort-key="up{{ window }}" class="num">{{ window }}日上漲比例</th>
@@ -113,23 +119,32 @@
           {% for row in industry_rows %}
           <tr class="industry-row"
               data-sector="{{ row.sector }}"
+              data-rotation="{{ row.rotation_score if row.rotation_score is not none else '' }}"
               data-available="{{ row.available_count }}"
               data-day="{{ row.volume_change if row.volume_change is not none else '' }}"
               data-3="{{ row.avg_volume_change[3] if row.avg_volume_change[3] is not none else '' }}"
               data-7="{{ row.avg_volume_change[7] if row.avg_volume_change[7] is not none else '' }}"
               data-14="{{ row.avg_volume_change[14] if row.avg_volume_change[14] is not none else '' }}"
               data-30="{{ row.avg_volume_change[30] if row.avg_volume_change[30] is not none else '' }}"
+              data-turnover-heat="{{ row.turnover_heat if row.turnover_heat is not none else '' }}"
               {% for window in (1, 7, 30) %}
               data-median{{ window }}="{{ row.median_returns[window] if row.median_returns[window] is not none else '' }}"
               data-up{{ window }}="{{ row.up_ratios[window] if row.up_ratios[window] is not none else '' }}"
               data-relative{{ window }}="{{ row.relative_returns[window] if row.relative_returns[window] is not none else '' }}"
               {% endfor %}>
             <td><strong>{{ row.sector }}</strong><br><span class="muted">{{ row.description }}</span></td>
+            <td class="num">
+              {% if row.rotation_score is not none %}
+              <strong>{{ '%.1f'|format(row.rotation_score) }}</strong>
+              <span class="muted" style="display:block;">動能 {{ '%.0f'|format(row.momentum_score) }} · 參與 {{ '%.0f'|format(row.participation_score) }} · 成交 {{ '%.0f'|format(row.turnover_score) }}</span>
+              {% else %}<span class="muted">資料不足</span>{% endif %}
+            </td>
             <td>{{ row.available_count }}/{{ row.stock_count }}</td>
             <td class="num">{% if row.volume_change is not none %}{{ '{:+.2%}'.format(row.volume_change) }}{% else %}無資料{% endif %}</td>
             {% for window in (3, 7, 14, 30) %}
             <td class="num">{% set change = row.avg_volume_change[window] %}{% if change is not none %}{{ '{:+.2%}'.format(change) }}{% else %}無資料{% endif %}</td>
             {% endfor %}
+            <td class="num">{% if row.turnover_heat is not none %}{{ '%.2f'|format(row.turnover_heat) }}x{% else %}無資料{% endif %}</td>
             {% for window in (1, 7, 30) %}
             {% set median_return = row.median_returns[window] %}
             <td class="num">{% if median_return is not none %}{{ '{:+.2f}%'.format(median_return) }}{% else %}無資料{% endif %}</td>
@@ -141,7 +156,7 @@
             {% endfor %}
           </tr>
           {% else %}
-          <tr><td colspan="16" class="muted">尚無個股行情資料。</td></tr>
+          <tr><td colspan="18" class="muted">尚無個股行情資料。</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -221,8 +236,8 @@ industryHeaders.forEach(header => header.addEventListener('click', event => {
   const rows = [...industryBody.querySelectorAll('.industry-row')];
   rows.sort((a, b) => {
     if (key === 'sector') return a.dataset.sector.localeCompare(b.dataset.sector, 'zh-Hant') * direction;
-    const aValue = Number(a.dataset[key]);
-    const bValue = Number(b.dataset[key]);
+    const aValue = a.dataset[key] === '' ? Number.NaN : Number(a.dataset[key]);
+    const bValue = b.dataset[key] === '' ? Number.NaN : Number(b.dataset[key]);
     if (Number.isNaN(aValue) && Number.isNaN(bValue)) return 0;
     if (Number.isNaN(aValue)) return 1;
     if (Number.isNaN(bValue)) return -1;

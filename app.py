@@ -7,6 +7,7 @@ import os
 import statistics
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import pandas as pd
@@ -58,6 +59,112 @@ class ReturnRow:
     name: str
     close: float
     returns: dict[int, float | None]
+
+
+def _percentile_ranks(
+    values: dict[str, float | None],
+) -> dict[str, float | None]:
+    """Rank valid values from 0 to 100, assigning average ranks to ties."""
+    valid_values = [value for value in values.values() if value is not None]
+    scores: dict[str, float | None] = {key: None for key in values}
+    if not valid_values:
+        return scores
+
+    denominator = max(len(valid_values) - 1, 1)
+    for key, value in values.items():
+        if value is None:
+            continue
+        lower_count = sum(candidate < value for candidate in valid_values)
+        tie_count = sum(candidate == value for candidate in valid_values)
+        scores[key] = (
+            (lower_count + (tie_count - 1) / 2) / denominator * 100.0
+            if len(valid_values) > 1
+            else 50.0
+        )
+    return scores
+
+
+def _numeric_metric(
+    row: dict[str, object], field: str, window: int | None = None
+) -> float | None:
+    """Return a numeric summary metric, or None when its data is incomplete."""
+    value = row.get(field)
+    if window is not None:
+        if not isinstance(value, Mapping):
+            return None
+        value = value.get(window)
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def _add_rotation_scores(rows: list[dict[str, object]]) -> None:
+    """Add transparent relative-percentile components and weighted scores."""
+    windows = (7, 30)
+    eligible_sectors = {
+        str(row["sector"])
+        for row in rows
+        if all(
+            _numeric_metric(row, "relative_returns", window) is not None
+            and _numeric_metric(row, "up_ratios", window) is not None
+            for window in windows
+        )
+        and _numeric_metric(row, "turnover_heat") is not None
+    }
+
+    def metric_values(
+        field: str, window: int | None = None
+    ) -> dict[str, float | None]:
+        return {
+            str(row["sector"]): (
+                _numeric_metric(row, field, window)
+                if str(row["sector"]) in eligible_sectors
+                else None
+            )
+            for row in rows
+        }
+
+    momentum_ranks = {
+        window: _percentile_ranks(metric_values("relative_returns", window))
+        for window in windows
+    }
+    participation_ranks = {
+        window: _percentile_ranks(
+            metric_values("up_ratios", window)
+        )
+        for window in windows
+    }
+    turnover_ranks = _percentile_ranks(metric_values("turnover_heat"))
+
+    for row in rows:
+        sector = str(row["sector"])
+        momentum_parts = [
+            momentum_ranks[window][sector] for window in windows
+        ]
+        participation_parts = [
+            participation_ranks[window][sector] for window in windows
+        ]
+        momentum_score = (
+            statistics.mean(momentum_parts)
+            if all(score is not None for score in momentum_parts)
+            else None
+        )
+        participation_score = (
+            statistics.mean(participation_parts)
+            if all(score is not None for score in participation_parts)
+            else None
+        )
+        turnover_score = turnover_ranks[sector]
+        row["momentum_score"] = momentum_score
+        row["participation_score"] = participation_score
+        row["turnover_score"] = turnover_score
+        row["rotation_score"] = (
+            0.4 * momentum_score
+            + 0.35 * participation_score
+            + 0.25 * turnover_score
+            if momentum_score is not None
+            and participation_score is not None
+            and turnover_score is not None
+            else None
+        )
 
 
 def _build_industry_data(
@@ -191,6 +298,15 @@ def _build_industry_data(
             )
             for window in (3, 7, 14, 30)
         }
+        prior_dates = used_dates[-21:-1]
+        prior_average_turnover = (
+            statistics.mean(
+                sector_value_by_date[date.isoformat()]
+                for date in prior_dates
+            )
+            if len(prior_dates) == 20
+            else None
+        )
         summary_rows.append(
             {
                 "sector": sector,
@@ -204,6 +320,12 @@ def _build_industry_data(
                     else None
                 ),
                 "avg_volume_change": volume_changes,
+                "turnover_heat": (
+                    latest_value / prior_average_turnover
+                    if prior_average_turnover is not None
+                    and prior_average_turnover > 0
+                    else None
+                ),
                 "median_returns": median_returns,
                 "up_counts": up_counts,
                 "up_ratios": up_ratios,
@@ -212,8 +334,13 @@ def _build_industry_data(
         )
         detail_rows[sector] = details
 
+    _add_rotation_scores(summary_rows)
     summary_rows.sort(
-        key=lambda row: float(row["volume_change"] or 0), reverse=True
+        key=lambda row: (
+            row["rotation_score"] is not None,
+            float(row["rotation_score"] or 0),
+        ),
+        reverse=True,
     )
     return summary_rows, detail_rows, latest
 
