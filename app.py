@@ -49,6 +49,12 @@ from tw_market_data import fetch_twse_company_share_info
 BASE_DIR = os.path.dirname(__file__)
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "data", "stock.db")
 DEFAULT_CACHE_DIR = os.path.join(BASE_DIR, ".cache")
+DAILY_DIRECTION_COLORS = {
+    1: "#d62728",
+    0: "#808080",
+    -1: "#2ca02c",
+}
+CANDLE_HOVER_INFO = "all"
 
 
 @dataclass(frozen=True)
@@ -484,6 +490,47 @@ def _ma(values: list[float], window: int) -> float | None:
     return sum(values[-window:]) / window
 
 
+def _daily_change_info(
+    opens: list[float | None],
+    closes: list[float],
+    *,
+    previous_close: float | None = None,
+) -> tuple[list[str], list[int]]:
+    """Return prior-close percentage labels and directions for each bar."""
+    labels: list[str] = []
+    directions: list[int] = []
+    prior = previous_close
+    for opening, close in zip(opens, closes, strict=True):
+        if prior is not None and prior != 0:
+            change_pct = (close / prior - 1.0) * 100.0
+            direction = 1 if change_pct > 0 else -1 if change_pct < 0 else 0
+            labels.append(f"{change_pct:+.2f}%")
+        else:
+            direction = (
+                1 if opening is not None and close > opening
+                else -1 if opening is not None and close < opening
+                else 0
+            )
+            labels.append("無前日資料")
+        directions.append(direction)
+        prior = close
+    return labels, directions
+
+
+def _volume_change_directions(volumes: list[float | None]) -> list[int]:
+    """Return whether each day's market volume rose, fell, or stayed flat."""
+    directions: list[int] = []
+    previous: float | None = None
+    for volume in volumes:
+        if volume is None or previous is None:
+            direction = 0
+        else:
+            direction = 1 if volume > previous else -1 if volume < previous else 0
+        directions.append(direction)
+        previous = volume
+    return directions
+
+
 def create_app() -> Flask:
     """Create the Flask application and register its page routes."""
     app = Flask(__name__)
@@ -793,8 +840,39 @@ def create_app() -> Flask:
         with db_session(db_path) as conn:
             chart_rows = [
                 dict(row)
-                for row in reversed(select_market_overview(conn, limit=60))
+                for row in reversed(select_market_overview(conn, limit=61))
             ]
+            market_change_labels, market_directions = _daily_change_info(
+                [
+                    (
+                        float(row["index_open"])
+                        if row["index_open"] is not None
+                        else None
+                    )
+                    for row in chart_rows
+                ],
+                [float(row["index_close"]) for row in chart_rows],
+            )
+            market_volume_directions = _volume_change_directions(
+                [
+                    (
+                        float(row["index_volume"])
+                        if row["index_volume"] is not None
+                        else None
+                    )
+                    for row in chart_rows
+                ]
+            )
+            for row, label, direction, volume_direction in zip(
+                chart_rows,
+                market_change_labels,
+                market_directions,
+                market_volume_directions,
+                strict=True,
+            ):
+                row["daily_change_label"] = label
+                row["daily_change_direction"] = direction
+                row["volume_change_direction"] = volume_direction
             recent_rows = [
                 dict(row) for row in select_market_overview(conn, limit=5)
             ]
@@ -1067,7 +1145,7 @@ def create_app() -> Flask:
 
         if code:
             with db_session(db_path) as conn:
-                bars = get_last_n_bars_for_code(conn, code, 60)
+                bars = get_last_n_bars_for_code(conn, code, 61)
                 name = get_code_name(conn, code)
                 institution_rows = select_institution_trades_for_code(
                     conn, code=code, days=10
@@ -1075,7 +1153,7 @@ def create_app() -> Flask:
 
                 # Best-effort OTC (TPEX) backfill: only when we already know this
                 # code is TPEX and DB bars are insufficient.
-                if len(bars) < 60:
+                if len(bars) < 61:
                     row = conn.execute(
                         "SELECT market FROM bars WHERE code=? ORDER BY date DESC LIMIT 1",
                         (code,),
@@ -1086,7 +1164,7 @@ def create_app() -> Flask:
                             from otc_backfill import backfill_otc_ohlcv
 
                             end_date = asof or dt.date.today()
-                            # Roughly 1 year window to collect >= 60 trading bars.
+                            # Collect 60 display bars plus a prior-close anchor.
                             start_date = end_date - dt.timedelta(days=365)
                             name_by_code = {code: name or ""}
 
@@ -1105,7 +1183,7 @@ def create_app() -> Flask:
                             ]
                             if extra:
                                 upsert_bars_partial(conn, extra)
-                                bars = get_last_n_bars_for_code(conn, code, 60)
+                                bars = get_last_n_bars_for_code(conn, code, 61)
                                 if not name:
                                     name = get_code_name(conn, code)
                         except Exception:
@@ -1113,18 +1191,25 @@ def create_app() -> Flask:
                             # we still render whatever data we have.
                             pass
 
-                risk_metrics = calculate_stock_risk(bars)
+                risk_metrics = calculate_stock_risk(bars[-60:])
 
             if bars:
                 import plotly.graph_objects as go
                 from plotly.subplots import make_subplots
 
-                x = [b.date for b in bars]
-                o = [b.open for b in bars]
-                h = [b.high for b in bars]
-                lows = [b.low for b in bars]
-                c = [b.close for b in bars]
-                v = [b.volume for b in bars]
+                chart_bars = bars[-60:]
+                x = [b.date for b in chart_bars]
+                o = [b.open for b in chart_bars]
+                h = [b.high for b in chart_bars]
+                lows = [b.low for b in chart_bars]
+                c = [b.close for b in chart_bars]
+                v = [b.volume for b in chart_bars]
+                previous_close = (
+                    bars[-61].close if len(bars) > len(chart_bars) else None
+                )
+                daily_change_labels, daily_directions = _daily_change_info(
+                    o, c, previous_close=previous_close
+                )
 
                 def ma_line(window: int):
                     """Build the daily moving-average series for one window."""
@@ -1148,22 +1233,53 @@ def create_app() -> Flask:
                     row_heights=[0.7, 0.3],
                 )
 
-                fig.add_trace(
-                    go.Candlestick(
-                        x=x,
-                        open=o,
-                        high=h,
-                        low=lows,
-                        close=c,
-                        name="日K",
-                        increasing_line_color="red",
-                        increasing_fillcolor="red",
-                        decreasing_line_color="green",
-                        decreasing_fillcolor="green",
-                    ),
-                    row=1,
-                    col=1,
-                )
+                for direction, name in (
+                    (1, "上漲K棒"),
+                    (-1, "下跌K棒"),
+                    (0, "平盤K棒"),
+                ):
+                    mask = [
+                        item_direction == direction
+                        for item_direction in daily_directions
+                    ]
+                    if not any(mask):
+                        continue
+                    color = DAILY_DIRECTION_COLORS[direction]
+                    fig.add_trace(
+                        go.Candlestick(
+                            x=x,
+                            open=[
+                                value if include else None
+                                for value, include in zip(o, mask, strict=True)
+                            ],
+                            high=[
+                                value if include else None
+                                for value, include in zip(h, mask, strict=True)
+                            ],
+                            low=[
+                                value if include else None
+                                for value, include in zip(
+                                    lows, mask, strict=True
+                                )
+                            ],
+                            close=[
+                                value if include else None
+                                for value, include in zip(c, mask, strict=True)
+                            ],
+                            hovertext=[
+                                f"漲跌幅 {label}"
+                                for label in daily_change_labels
+                            ],
+                            name=name,
+                            increasing_line_color=color,
+                            increasing_fillcolor=color,
+                            decreasing_line_color=color,
+                            decreasing_fillcolor=color,
+                            hoverinfo=CANDLE_HOVER_INFO,
+                        ),
+                        row=1,
+                        col=1,
+                    )
                 fig.add_trace(
                     go.Scatter(x=x, y=ma5, mode="lines", name="MA5"),
                     row=1,
@@ -1187,7 +1303,8 @@ def create_app() -> Flask:
 
                 # 量：上漲紅、下跌綠
                 colors = [
-                    "red" if c[i] >= o[i] else "green" for i in range(len(c))
+                    DAILY_DIRECTION_COLORS[direction]
+                    for direction in daily_directions
                 ]
                 fig.add_trace(
                     go.Bar(x=x, y=v, marker_color=colors, name="成交量"),
@@ -1239,7 +1356,7 @@ def create_app() -> Flask:
             for item in list_watchlist(conn):
                 code = str(item["code"])
                 name = str(item["name"])
-                bars = get_last_n_bars_for_code(conn, code, 60)
+                bars = get_last_n_bars_for_code(conn, code, 61)
                 institution_rows = select_institution_trades_for_code(
                     conn, code=code, days=10
                 )
@@ -1248,12 +1365,23 @@ def create_app() -> Flask:
                     import plotly.graph_objects as go
                     from plotly.subplots import make_subplots
 
-                    x = [b.date for b in bars]
-                    o = [b.open for b in bars]
-                    h = [b.high for b in bars]
-                    lows = [b.low for b in bars]
-                    closes = [b.close for b in bars]
-                    v = [b.volume for b in bars]
+                    chart_bars = bars[-60:]
+                    x = [b.date for b in chart_bars]
+                    o = [b.open for b in chart_bars]
+                    h = [b.high for b in chart_bars]
+                    lows = [b.low for b in chart_bars]
+                    closes = [b.close for b in chart_bars]
+                    v = [b.volume for b in chart_bars]
+                    previous_close = (
+                        bars[-61].close
+                        if len(bars) > len(chart_bars)
+                        else None
+                    )
+                    daily_change_labels, daily_directions = (
+                        _daily_change_info(
+                            o, closes, previous_close=previous_close
+                        )
+                    )
 
                     fig = make_subplots(
                         rows=2,
@@ -1262,22 +1390,59 @@ def create_app() -> Flask:
                         vertical_spacing=0.06,
                         row_heights=[0.7, 0.3],
                     )
-                    fig.add_trace(
-                        go.Candlestick(
-                            x=x,
-                            open=o,
-                            high=h,
-                            low=lows,
-                            close=closes,
-                            name="日K",
-                            increasing_line_color="red",
-                            increasing_fillcolor="red",
-                            decreasing_line_color="green",
-                            decreasing_fillcolor="green",
-                        ),
-                        row=1,
-                        col=1,
-                    )
+                    for direction, name in (
+                        (1, "上漲K棒"),
+                        (-1, "下跌K棒"),
+                        (0, "平盤K棒"),
+                    ):
+                        mask = [
+                            item_direction == direction
+                            for item_direction in daily_directions
+                        ]
+                        if not any(mask):
+                            continue
+                        color = DAILY_DIRECTION_COLORS[direction]
+                        fig.add_trace(
+                            go.Candlestick(
+                                x=x,
+                                open=[
+                                    value if include else None
+                                    for value, include in zip(
+                                        o, mask, strict=True
+                                    )
+                                ],
+                                high=[
+                                    value if include else None
+                                    for value, include in zip(
+                                        h, mask, strict=True
+                                    )
+                                ],
+                                low=[
+                                    value if include else None
+                                    for value, include in zip(
+                                        lows, mask, strict=True
+                                    )
+                                ],
+                                close=[
+                                    value if include else None
+                                    for value, include in zip(
+                                        closes, mask, strict=True
+                                    )
+                                ],
+                                hovertext=[
+                                    f"漲跌幅 {label}"
+                                    for label in daily_change_labels
+                                ],
+                                name=name,
+                                increasing_line_color=color,
+                                increasing_fillcolor=color,
+                                decreasing_line_color=color,
+                                decreasing_fillcolor=color,
+                                hoverinfo=CANDLE_HOVER_INFO,
+                            ),
+                            row=1,
+                            col=1,
+                        )
                     for window in (5, 10, 20, 60):
                         ma_values = []
                         for index in range(len(closes)):
@@ -1293,8 +1458,8 @@ def create_app() -> Flask:
                             col=1,
                         )
                     colors = [
-                        "red" if closes[i] >= o[i] else "green"
-                        for i in range(len(closes))
+                        DAILY_DIRECTION_COLORS[direction]
+                        for direction in daily_directions
                     ]
                     fig.add_trace(
                         go.Bar(x=x, y=v, marker_color=colors, name="成交量"),

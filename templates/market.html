@@ -247,10 +247,40 @@ industryHeaders.forEach(header => header.addEventListener('click', event => {
 }));
 
 if (chartRows.length) {
-  const dates = chartRows.map(r => r.date), open = chartRows.map(r => r.index_open), high = chartRows.map(r => r.index_high), low = chartRows.map(r => r.index_low), close = chartRows.map(r => r.index_close), volume = chartRows.map(r => r.index_volume);
+  const chartStart = Math.max(chartRows.length - 60, 0);
+  const visibleRows = chartRows.slice(chartStart);
+  const dates = visibleRows.map(row => row.date);
+  const dailyFields = [
+    ['index_open', 'open'],
+    ['index_high', 'high'],
+    ['index_low', 'low'],
+    ['index_close', 'close']
+  ];
+  const directionColors = {1:'#d62728', '-1':'#2ca02c', 0:'#808080'};
+  const candleTraces = [];
+  [[1, '上漲K棒'], [-1, '下跌K棒'], [0, '平盤K棒']].forEach(([direction, name]) => {
+    const mask = visibleRows.map(row => row.daily_change_direction === direction);
+    if (!mask.some(Boolean)) return;
+    const color = directionColors[direction];
+    const trace = {
+      x:dates, type:'candlestick', name,
+      hovertext:visibleRows.map(row => `漲跌幅 ${row.daily_change_label}`),
+      hoverinfo:'all',
+      increasing:{line:{color}, fillcolor:color},
+      decreasing:{line:{color}, fillcolor:color}
+    };
+    dailyFields.forEach(([field, attribute]) => {
+      trace[attribute] = visibleRows.map((row, index) => mask[index] ? row[field] : null);
+    });
+    candleTraces.push(trace);
+  });
   Plotly.newPlot('market-chart', [
-    {x:dates, open:open, high:high, low:low, close:close, type:'candlestick', name:'加權指數', increasing_line_color:'#b42318', increasing_fillcolor:'#b42318', decreasing_line_color:'#087443', decreasing_fillcolor:'#087443'},
-    {x:dates, y:volume, type:'bar', name:'成交量', yaxis:'y2', marker:{color:'#94a3b8'}}
+    ...candleTraces,
+    {
+      x:dates, y:visibleRows.map(row => row.index_volume), type:'bar',
+      name:'成交量', yaxis:'y2',
+      marker:{color:visibleRows.map(row => directionColors[row.volume_change_direction])}
+    }
   ], {margin:{l:55,r:55,t:12,b:45}, hovermode:'x unified', yaxis:{title:'指數',domain:[0.3,1]}, yaxis2:{title:'成交量',domain:[0,0.22],anchor:'x'}, legend:{orientation:'h'}, xaxis:{type:'category'}}, {responsive:true, displaylogo:false});
 } else document.getElementById('market-chart').innerHTML = '<p class="muted">尚無大盤資料，請按「更新大盤資料」。</p>';
 
