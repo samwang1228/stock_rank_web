@@ -12,14 +12,17 @@ from unittest import mock
 from stock_db import (
     db_session,
     select_margin_change_candidates,
+    select_market_overview,
     select_short_margin_ratio_candidates,
     select_stock_margin_for_code,
     upsert_bars,
+    upsert_market_overview,
     upsert_stock_margin,
 )
 from tw_market_data import (
     DailyBar,
     MarginTrade,
+    clear_memory_cache,
     fetch_twse_margin_payload,
     parse_twse_margin_trades,
 )
@@ -115,11 +118,42 @@ class ParseTwseMarginTradesTests(unittest.TestCase):
         self.assertEqual(tsmc.securities_change, 50)
         self.assertEqual(tsmc.offset, 15)
 
-    def test_fetch_margin_payload_refetches_stale_empty_cache_and_never_caches_non_ok(
+    def test_fetch_margin_payload_defaults_to_memory_only_without_disk_writes(
+        self,
+    ) -> None:
+        clear_memory_cache()
+        d = dt.date(2026, 12, 9)
+        ok_payload = {"stat": "OK", "date": "20261209", "tables": []}
+        with tempfile.TemporaryDirectory() as cache_dir:
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("STOCK_USE_DISK_CACHE", None)
+                with mock.patch(
+                    "tw_market_data._fetch_json_any", return_value=ok_payload
+                ) as mocked:
+                    result = fetch_twse_margin_payload(
+                        d, cache_dir=cache_dir, use_cache=True
+                    )
+                    self.assertEqual(result, ok_payload)
+                    mocked.assert_called_once()
+                # No file written to disk by default
+                self.assertEqual(os.listdir(cache_dir), [])
+
+                # Second call hits in-memory cache without refetching
+                with mock.patch(
+                    "tw_market_data._fetch_json_any",
+                    side_effect=AssertionError("should hit RAM cache"),
+                ):
+                    result2 = fetch_twse_margin_payload(
+                        d, cache_dir=cache_dir, use_cache=True
+                    )
+                    self.assertEqual(result2, ok_payload)
+
+    def test_fetch_margin_payload_refetches_stale_empty_cache_when_disk_cache_enabled(
         self,
     ) -> None:
         import json
 
+        clear_memory_cache()
         d = dt.date(2026, 12, 9)
         with tempfile.TemporaryDirectory() as cache_dir:
             cache_path = os.path.join(cache_dir, "market_margin_20261209.json")
@@ -127,39 +161,43 @@ class ParseTwseMarginTradesTests(unittest.TestCase):
                 json.dump({"stat": "很抱歉，沒有符合條件的資料"}, f, ensure_ascii=False)
 
             ok_payload = {"stat": "OK", "date": "20261209", "tables": []}
-            with mock.patch(
-                "tw_market_data._fetch_json_any", return_value=ok_payload
-            ) as mocked:
-                result = fetch_twse_margin_payload(
-                    d, cache_dir=cache_dir, use_cache=True
-                )
-                self.assertEqual(result, ok_payload)
-                mocked.assert_called_once()
-
-            # Now cache holds OK payload, so second call should hit cache without refetching.
-            with mock.patch(
-                "tw_market_data._fetch_json_any",
-                side_effect=AssertionError("should use valid OK cache"),
+            with mock.patch.dict(
+                os.environ, {"STOCK_USE_DISK_CACHE": "1"}, clear=False
             ):
-                cached_result = fetch_twse_margin_payload(
-                    d, cache_dir=cache_dir, use_cache=True
-                )
-                self.assertEqual(cached_result, ok_payload)
+                with mock.patch(
+                    "tw_market_data._fetch_json_any", return_value=ok_payload
+                ) as mocked:
+                    result = fetch_twse_margin_payload(
+                        d, cache_dir=cache_dir, use_cache=True
+                    )
+                    self.assertEqual(result, ok_payload)
+                    mocked.assert_called_once()
 
-            # Non-OK response for a new date must not be written to cache.
-            d_new = dt.date(2026, 12, 16)
-            new_cache_path = os.path.join(
-                cache_dir, "market_margin_20261216.json"
-            )
-            empty_payload = {"stat": "很抱歉，沒有符合條件的資料"}
-            with mock.patch(
-                "tw_market_data._fetch_json_any", return_value=empty_payload
-            ):
-                res2 = fetch_twse_margin_payload(
-                    d_new, cache_dir=cache_dir, use_cache=True
+                # Clear RAM cache so second call must read valid OK disk cache.
+                clear_memory_cache()
+                with mock.patch(
+                    "tw_market_data._fetch_json_any",
+                    side_effect=AssertionError("should use valid OK cache"),
+                ):
+                    cached_result = fetch_twse_margin_payload(
+                        d, cache_dir=cache_dir, use_cache=True
+                    )
+                    self.assertEqual(cached_result, ok_payload)
+
+                # Non-OK response for a new date must not be written to cache.
+                d_new = dt.date(2026, 12, 16)
+                new_cache_path = os.path.join(
+                    cache_dir, "market_margin_20261216.json"
                 )
-                self.assertEqual(res2, empty_payload)
-            self.assertFalse(os.path.exists(new_cache_path))
+                empty_payload = {"stat": "很抱歉，沒有符合條件的資料"}
+                with mock.patch(
+                    "tw_market_data._fetch_json_any", return_value=empty_payload
+                ):
+                    res2 = fetch_twse_margin_payload(
+                        d_new, cache_dir=cache_dir, use_cache=True
+                    )
+                    self.assertEqual(res2, empty_payload)
+                self.assertFalse(os.path.exists(new_cache_path))
 
 
 class StockMarginDbTests(unittest.TestCase):
@@ -304,6 +342,40 @@ class StockMarginDbTests(unittest.TestCase):
             self.assertEqual(latest, self.d2)
             self.assertEqual([r["code"] for r in rows], ["2330"])
             self.assertAlmostEqual(float(rows[0]["short_margin_ratio"]), 20.0)
+
+    def test_upsert_market_overview_preserves_existing_non_null_fields(
+        self,
+    ) -> None:
+        with db_session(self.db_path) as conn:
+            upsert_market_overview(
+                conn,
+                {
+                    "date": "2026-10-01",
+                    "index_close": 23000.0,
+                    "financing_balance": 320000000,
+                    "foreign_net": 15000000000,
+                    "futures_short_total": 35000,
+                    "fetched_at": "2026-10-01T12:00:00+00:00",
+                    "source_status": "",
+                },
+            )
+            # Later sync only updates index_close and leaves margin/inst/futures as None.
+            upsert_market_overview(
+                conn,
+                {
+                    "date": "2026-10-01",
+                    "index_close": 23005.0,
+                    "fetched_at": "2026-12-16T12:00:00+00:00",
+                    "source_status": "",
+                },
+            )
+            rows = select_market_overview(conn, limit=5)
+            self.assertEqual(len(rows), 1)
+            row = rows[0]
+            self.assertAlmostEqual(float(row["index_close"]), 23005.0)
+            self.assertEqual(int(row["financing_balance"]), 320000000)
+            self.assertEqual(int(row["foreign_net"]), 15000000000)
+            self.assertEqual(int(row["futures_short_total"]), 35000)
 
 
 class MarginWebRoutesTests(unittest.TestCase):

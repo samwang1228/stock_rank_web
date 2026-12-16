@@ -14,6 +14,9 @@ import pandas as pd
 from stock_db import upsert_market_overview, upsert_stock_margin
 from tw_market_data import (
     _load_or_fetch_json_any,
+    _mem_cache_get,
+    _mem_cache_set,
+    disk_cache_enabled,
     fetch_twse_daily_bars,
     fetch_twse_margin_payload,
     parse_twse_margin_trades,
@@ -52,14 +55,18 @@ def _fetch_taifex_foreign_net_short(
     cache_dir: str, day: dt.date
 ) -> int | None:
     """Return foreign TX futures short OI minus long OI for a trading date."""
-    os.makedirs(cache_dir, exist_ok=True)
-    cache_path = os.path.join(
-        cache_dir, f"market_taifex_futures_{day:%Y%m%d}.html"
-    )
-    if os.path.exists(cache_path):
+    cache_key = f"market_taifex_futures_{day:%Y%m%d}.html"
+    use_disk = disk_cache_enabled()
+    hit, cached_html = _mem_cache_get(cache_dir, cache_key)
+    html: str | None = cached_html if hit and isinstance(cached_html, str) else None
+
+    cache_path = os.path.join(cache_dir, cache_key)
+    if html is None and use_disk and os.path.exists(cache_path):
         with open(cache_path, "r", encoding="utf-8") as handle:
             html = handle.read()
-    else:
+        _mem_cache_set(cache_dir, cache_key, html)
+
+    if html is None:
         body = urllib.parse.urlencode(
             {
                 "queryType": "1",
@@ -74,8 +81,11 @@ def _fetch_taifex_foreign_net_short(
         )
         with urllib.request.urlopen(request, timeout=30) as response:
             html = response.read().decode("utf-8", errors="replace")
-        with open(cache_path, "w", encoding="utf-8") as handle:
-            handle.write(html)
+        _mem_cache_set(cache_dir, cache_key, html)
+        if use_disk:
+            os.makedirs(cache_dir, exist_ok=True)
+            with open(cache_path, "w", encoding="utf-8") as handle:
+                handle.write(html)
 
     tables = pd.read_html(StringIO(html))
     for table in tables:
@@ -105,16 +115,17 @@ def _fetch_yahoo_institutional(cache_dir: str) -> dict[str, dict[str, int]]:
 
     Yahoo's embedded fields are in million NTD (M); persist them as NTD.
     """
-    os.makedirs(cache_dir, exist_ok=True)
-    cache_path = os.path.join(cache_dir, "market_yahoo_institutional.html")
     # 法人頁面會在收盤後更新；舊快取不能沿用，否則當日資料會一直缺少。
     request = urllib.request.Request(
         YAHOO_INSTITUTIONAL_URL, headers={"User-Agent": "Mozilla/5.0"}
     )
     with urllib.request.urlopen(request, timeout=30) as response:
         html = response.read().decode("utf-8", errors="replace")
-    with open(cache_path, "w", encoding="utf-8") as handle:
-        handle.write(html)
+    if disk_cache_enabled():
+        os.makedirs(cache_dir, exist_ok=True)
+        cache_path = os.path.join(cache_dir, "market_yahoo_institutional.html")
+        with open(cache_path, "w", encoding="utf-8") as handle:
+            handle.write(html)
 
     marker = '"StockInstitutionalTradingStore":'
     start = html.find(marker)

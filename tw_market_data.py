@@ -6,15 +6,57 @@ import os
 import random
 import re
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Iterable
 
 CODE_RE = re.compile(r"^\d{4,6}$")
 DEFAULT_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123 Safari/537.36"
+
+_MEMORY_CACHE_MAX = 256
+_MEMORY_CACHE_LOCK = threading.Lock()
+_MEMORY_CACHE: OrderedDict[tuple[str, str], object] = OrderedDict()
+
+
+def disk_cache_enabled() -> bool:
+    """Return True only when disk caching is explicitly enabled via env var."""
+    return os.environ.get("STOCK_USE_DISK_CACHE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def clear_memory_cache() -> None:
+    """Clear the bounded in-memory response cache."""
+    with _MEMORY_CACHE_LOCK:
+        _MEMORY_CACHE.clear()
+
+
+def _mem_cache_get(cache_dir: str, cache_key: str) -> tuple[bool, object]:
+    """Fetch a value from the bounded in-memory cache."""
+    key = (cache_dir, cache_key)
+    with _MEMORY_CACHE_LOCK:
+        if key not in _MEMORY_CACHE:
+            return False, None
+        _MEMORY_CACHE.move_to_end(key)
+        return True, _MEMORY_CACHE[key]
+
+
+def _mem_cache_set(cache_dir: str, cache_key: str, value: object) -> None:
+    """Store a value in the bounded in-memory cache."""
+    key = (cache_dir, cache_key)
+    with _MEMORY_CACHE_LOCK:
+        _MEMORY_CACHE[key] = value
+        _MEMORY_CACHE.move_to_end(key)
+        while len(_MEMORY_CACHE) > _MEMORY_CACHE_MAX:
+            _MEMORY_CACHE.popitem(last=False)
 
 
 @dataclass(frozen=True)
@@ -228,36 +270,58 @@ def _fetch_json(
 def _load_or_fetch_json(
     cache_dir: str, cache_key: str, url: str, *, use_cache: bool
 ) -> dict:
-    """Load a cached JSON object or fetch and atomically cache it."""
-    os.makedirs(cache_dir, exist_ok=True)
-    path = os.path.join(cache_dir, f"{cache_key}.json")
-    if use_cache and os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+    """Load a cached JSON object (RAM by default, disk only if enabled) or fetch it."""
+    use_disk = disk_cache_enabled()
+    if use_cache:
+        hit, cached = _mem_cache_get(cache_dir, cache_key)
+        if hit and isinstance(cached, dict):
+            return cached
+        if use_disk:
+            path = os.path.join(cache_dir, f"{cache_key}.json")
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    payload = json.load(f)
+                _mem_cache_set(cache_dir, cache_key, payload)
+                return payload
 
     payload = _fetch_json(url)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    _mem_cache_set(cache_dir, cache_key, payload)
+    if use_disk:
+        os.makedirs(cache_dir, exist_ok=True)
+        path = os.path.join(cache_dir, f"{cache_key}.json")
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, path)
     return payload
 
 
 def _load_or_fetch_json_any(
     cache_dir: str, cache_key: str, url: str, *, use_cache: bool
 ) -> object:
-    """Load or fetch cached JSON that may contain a non-object payload."""
-    os.makedirs(cache_dir, exist_ok=True)
-    path = os.path.join(cache_dir, f"{cache_key}.json")
-    if use_cache and os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+    """Load or fetch cached JSON (RAM by default, disk only if enabled)."""
+    use_disk = disk_cache_enabled()
+    if use_cache:
+        hit, cached = _mem_cache_get(cache_dir, cache_key)
+        if hit:
+            return cached
+        if use_disk:
+            path = os.path.join(cache_dir, f"{cache_key}.json")
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    payload = json.load(f)
+                _mem_cache_set(cache_dir, cache_key, payload)
+                return payload
 
     payload = _fetch_json_any(url)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    _mem_cache_set(cache_dir, cache_key, payload)
+    if use_disk:
+        os.makedirs(cache_dir, exist_ok=True)
+        path = os.path.join(cache_dir, f"{cache_key}.json")
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, path)
     return payload
 
 
@@ -839,12 +903,14 @@ def fetch_daily_bars(
                 and fresh_date == d.strftime("%Y%m%d")
             ):
                 # overwrite cache with the correct payload
-                os.makedirs(cache_dir, exist_ok=True)
-                path = os.path.join(cache_dir, f"{tpex_cache_key}.json")
-                tmp = f"{path}.tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(fresh, f, ensure_ascii=False)
-                os.replace(tmp, path)
+                _mem_cache_set(cache_dir, tpex_cache_key, fresh)
+                if disk_cache_enabled():
+                    os.makedirs(cache_dir, exist_ok=True)
+                    path = os.path.join(cache_dir, f"{tpex_cache_key}.json")
+                    tmp = f"{path}.tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(fresh, f, ensure_ascii=False)
+                    os.replace(tmp, path)
                 tpex_payload = fresh
     except Exception:
         # 保守：出錯就交給 parser 判斷回空
@@ -968,26 +1034,41 @@ def fetch_twse_margin_payload(
     """Load or fetch TWSE MI_MARGN JSON, ignoring and never caching non-OK payloads."""
     if d.weekday() >= 5:
         return {}
-    os.makedirs(cache_dir, exist_ok=True)
-    path = os.path.join(cache_dir, f"market_margin_{d:%Y%m%d}.json")
-    if use_cache and os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                cached = json.load(f)
-            if (
-                isinstance(cached, dict)
-                and str(cached.get("stat") or "").upper() == "OK"
-            ):
-                return cached
-        except Exception:
-            pass
+    cache_key = f"market_margin_{d:%Y%m%d}"
+    use_disk = disk_cache_enabled()
+    if use_cache:
+        hit, cached = _mem_cache_get(cache_dir, cache_key)
+        if (
+            hit
+            and isinstance(cached, dict)
+            and str(cached.get("stat") or "").upper() == "OK"
+        ):
+            return cached
+        if use_disk:
+            path = os.path.join(cache_dir, f"{cache_key}.json")
+            if os.path.exists(path):
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        disk_cached = json.load(f)
+                    if (
+                        isinstance(disk_cached, dict)
+                        and str(disk_cached.get("stat") or "").upper() == "OK"
+                    ):
+                        _mem_cache_set(cache_dir, cache_key, disk_cached)
+                        return disk_cached
+                except Exception:
+                    pass
 
     payload = _fetch_json_any(_twse_margin_url(d))
     if isinstance(payload, dict) and str(payload.get("stat") or "").upper() == "OK":
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False)
-        os.replace(tmp, path)
+        _mem_cache_set(cache_dir, cache_key, payload)
+        if use_disk:
+            os.makedirs(cache_dir, exist_ok=True)
+            path = os.path.join(cache_dir, f"{cache_key}.json")
+            tmp = f"{path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+            os.replace(tmp, path)
         return payload
     return payload if isinstance(payload, dict) else {}
 

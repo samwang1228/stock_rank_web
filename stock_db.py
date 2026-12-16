@@ -668,6 +668,15 @@ def upsert_market_overview(
         "source_status",
     )
     values = tuple(row.get(column) for column in columns)
+    preserve_if_null = set(columns[1:]) - {"fetched_at", "source_status"}
+    update_clauses = [
+        (
+            f"{column}=COALESCE(excluded.{column}, market_overview.{column})"
+            if column in preserve_if_null
+            else f"{column}=excluded.{column}"
+        )
+        for column in columns[1:]
+    ]
     with conn:
         conn.execute(
             "INSERT INTO market_overview("
@@ -675,10 +684,7 @@ def upsert_market_overview(
             + ") VALUES("
             + ",".join("?" for _ in columns)
             + ") "
-            "ON CONFLICT(date) DO UPDATE SET "
-            + ",".join(
-                f"{column}=excluded.{column}" for column in columns[1:]
-            ),
+            "ON CONFLICT(date) DO UPDATE SET " + ",".join(update_clauses),
             values,
         )
 
