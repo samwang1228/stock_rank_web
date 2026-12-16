@@ -67,6 +67,18 @@
       {% else %}
         <p class="muted">查無近十個交易日的法人資料。</p>
       {% endif %}
+
+      {% if card.margin_summary %}
+        <h4>融資／融券摘要（{{ card.margin_summary.latest_date }}）</h4>
+        <p class="muted">
+          融資餘額 {{ '{:,}'.format(card.margin_summary.financing_balance) }} 張（今日
+          <span class="{% if card.margin_summary.financing_change > 0 %}positive{% elif card.margin_summary.financing_change < 0 %}negative{% endif %}">{{ '{:+,}'.format(card.margin_summary.financing_change) }}</span> 張，近 {{ card.margin_summary.days_count }} 日
+          <span class="{% if card.margin_summary.financing_change_sum > 0 %}positive{% elif card.margin_summary.financing_change_sum < 0 %}negative{% endif %}">{{ '{:+,}'.format(card.margin_summary.financing_change_sum) }}</span> 張）；
+          融券餘額 {{ '{:,}'.format(card.margin_summary.securities_balance) }} 張（今日
+          <span class="{% if card.margin_summary.securities_change > 0 %}positive{% elif card.margin_summary.securities_change < 0 %}negative{% endif %}">{{ '{:+,}'.format(card.margin_summary.securities_change) }}</span> 張）；
+          券資比 {% if card.margin_summary.short_margin_ratio is not none %}{{ '%.2f'|format(card.margin_summary.short_margin_ratio) }}%{% else %}-{% endif %}
+        </p>
+      {% endif %}
     </section>
     <div class="spacer"></div>
   {% endfor %}

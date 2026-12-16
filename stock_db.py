@@ -7,7 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Iterable
 
-from tw_market_data import DailyBar, InstitutionTrade
+from tw_market_data import DailyBar, InstitutionTrade, MarginTrade
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -72,6 +72,34 @@ CREATE TABLE IF NOT EXISTS inst_trades (
 );
 
 CREATE INDEX IF NOT EXISTS idx_inst_trades_code_date ON inst_trades(code, date);
+
+CREATE TABLE IF NOT EXISTS margin_fetch_meta (
+    date TEXT NOT NULL,
+    market TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'updated',
+    PRIMARY KEY (date, market)
+);
+
+CREATE TABLE IF NOT EXISTS stock_margin (
+    date TEXT NOT NULL,
+    code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    market TEXT NOT NULL,
+    financing_prev INTEGER NOT NULL,
+    financing_balance INTEGER NOT NULL,
+    financing_change INTEGER NOT NULL,
+    financing_limit INTEGER NOT NULL DEFAULT 0,
+    securities_prev INTEGER NOT NULL,
+    securities_balance INTEGER NOT NULL,
+    securities_change INTEGER NOT NULL,
+    securities_limit INTEGER NOT NULL DEFAULT 0,
+    offset INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (date, code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_stock_margin_code_date ON stock_margin(code, date);
 
 CREATE TABLE IF NOT EXISTS market_cap_meta (
     asof_date TEXT PRIMARY KEY,
@@ -355,6 +383,229 @@ def upsert_institution_trades(
         )
 
 
+def upsert_stock_margin(
+    conn: sqlite3.Connection,
+    d: dt.date,
+    trades: list[MarginTrade],
+) -> None:
+    """Insert or update per-stock margin and short-selling balances for one date."""
+    date_s = _date_to_str(d)
+    with conn:
+        if not trades:
+            return
+        rows = [
+            (
+                date_s,
+                t.code,
+                t.name,
+                t.market,
+                int(t.financing_prev),
+                int(t.financing_balance),
+                int(t.financing_change),
+                int(t.financing_limit),
+                int(t.securities_prev),
+                int(t.securities_balance),
+                int(t.securities_change),
+                int(t.securities_limit),
+                int(t.offset),
+            )
+            for t in trades
+        ]
+        conn.executemany(
+            "INSERT INTO stock_margin("
+            "date, code, name, market, "
+            "financing_prev, financing_balance, financing_change, financing_limit, "
+            "securities_prev, securities_balance, securities_change, securities_limit, offset"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(date, code) DO UPDATE SET "
+            "name=excluded.name, market=excluded.market, "
+            "financing_prev=excluded.financing_prev, financing_balance=excluded.financing_balance, "
+            "financing_change=excluded.financing_change, financing_limit=excluded.financing_limit, "
+            "securities_prev=excluded.securities_prev, securities_balance=excluded.securities_balance, "
+            "securities_change=excluded.securities_change, securities_limit=excluded.securities_limit, "
+            "offset=excluded.offset",
+            rows,
+        )
+
+
+def latest_stock_margin_date(conn: sqlite3.Connection) -> dt.date | None:
+    """Return the most recent date with stored per-stock margin data."""
+    row = conn.execute(
+        "SELECT date FROM stock_margin ORDER BY date DESC LIMIT 1"
+    ).fetchone()
+    return _str_to_date(row["date"]) if row else None
+
+
+def select_stock_margin_for_code(
+    conn: sqlite3.Connection,
+    *,
+    code: str,
+    days: int = 10,
+) -> list[dict[str, object]]:
+    """Return recent margin/short-sale rows for a stock, newest date first."""
+    days_i = int(days)
+    if days_i <= 0:
+        raise ValueError("days must be positive")
+
+    rows = conn.execute(
+        """
+        SELECT date, code, name, market,
+               financing_prev, financing_balance, financing_change, financing_limit,
+               securities_prev, securities_balance, securities_change, securities_limit,
+               offset
+        FROM stock_margin
+        WHERE code = ?
+        ORDER BY date DESC
+        LIMIT ?
+        """,
+        (code, days_i),
+    ).fetchall()
+
+    out: list[dict[str, object]] = []
+    for row in rows:
+        f_bal = int(row["financing_balance"])
+        s_bal = int(row["securities_balance"])
+        f_lim = int(row["financing_limit"])
+        out.append(
+            {
+                "date": str(row["date"]),
+                "code": str(row["code"]),
+                "name": str(row["name"]),
+                "market": str(row["market"]),
+                "financing_prev": int(row["financing_prev"]),
+                "financing_balance": f_bal,
+                "financing_change": int(row["financing_change"]),
+                "financing_limit": f_lim,
+                "securities_prev": int(row["securities_prev"]),
+                "securities_balance": s_bal,
+                "securities_change": int(row["securities_change"]),
+                "securities_limit": int(row["securities_limit"]),
+                "offset": int(row["offset"]),
+                "short_margin_ratio": (
+                    (s_bal / f_bal) * 100.0 if f_bal > 0 else None
+                ),
+                "financing_usage_pct": (
+                    (f_bal / f_lim) * 100.0 if f_lim > 0 else None
+                ),
+            }
+        )
+    return out
+
+
+def select_margin_change_candidates(
+    conn: sqlite3.Connection,
+    *,
+    days: int,
+    direction: str,
+) -> tuple[list[dict[str, object]], list[dt.date]]:
+    """Filter stocks by cumulative financing change over the latest N margin days."""
+    direction_norm = str(direction or "").strip().lower()
+    if direction_norm not in {"increase", "decrease"}:
+        raise ValueError(f"Unknown margin direction: {direction}")
+
+    days_i = int(days)
+    if days_i <= 0:
+        raise ValueError("days must be positive")
+
+    date_rows = conn.execute(
+        "SELECT DISTINCT date FROM stock_margin ORDER BY date DESC LIMIT ?",
+        (days_i,),
+    ).fetchall()
+    used_dates = sorted(_str_to_date(r["date"]) for r in date_rows)
+    if len(used_dates) < days_i:
+        return [], used_dates
+
+    latest_s = used_dates[-1].isoformat()
+    placeholders = ",".join("?" for _ in used_dates)
+    date_strings = [d.isoformat() for d in used_dates]
+    comparator = "< 0" if direction_norm == "decrease" else "> 0"
+    order_dir = "ASC" if direction_norm == "decrease" else "DESC"
+
+    rows = conn.execute(
+        f"""
+        WITH agg AS (
+          SELECT code,
+                 MAX(name) AS name,
+                 SUM(financing_change) AS financing_change_sum,
+                 SUM(securities_change) AS securities_change_sum
+          FROM stock_margin
+          WHERE date IN ({placeholders})
+          GROUP BY code
+          HAVING SUM(financing_change) {comparator}
+        )
+        SELECT agg.code,
+               COALESCE(latest.name, agg.name) AS name,
+               agg.financing_change_sum,
+               agg.securities_change_sum,
+               latest.financing_balance,
+               latest.securities_balance
+        FROM agg
+        JOIN stock_margin latest
+          ON latest.code = agg.code AND latest.date = ?
+        ORDER BY agg.financing_change_sum {order_dir}, agg.code ASC
+        """,
+        (*date_strings, latest_s),
+    ).fetchall()
+
+    out: list[dict[str, object]] = []
+    for row in rows:
+        f_bal = int(row["financing_balance"])
+        s_bal = int(row["securities_balance"])
+        out.append(
+            {
+                "code": str(row["code"]),
+                "name": str(row["name"]),
+                "financing_change_sum": int(row["financing_change_sum"]),
+                "securities_change_sum": int(row["securities_change_sum"]),
+                "financing_balance": f_bal,
+                "securities_balance": s_bal,
+                "short_margin_ratio": (
+                    (s_bal / f_bal) * 100.0 if f_bal > 0 else None
+                ),
+            }
+        )
+    return out, used_dates
+
+
+def select_short_margin_ratio_candidates(
+    conn: sqlite3.Connection,
+    *,
+    min_ratio_pct: float,
+) -> tuple[list[dict[str, object]], dt.date | None]:
+    """Filter stocks whose latest short/margin ratio meets or exceeds min_ratio_pct."""
+    latest = latest_stock_margin_date(conn)
+    if latest is None:
+        return [], None
+
+    rows = conn.execute(
+        """
+        SELECT code, name, financing_balance, financing_change,
+               securities_balance, securities_change,
+               (CAST(securities_balance AS REAL) / CAST(financing_balance AS REAL)) * 100.0 AS short_margin_ratio
+        FROM stock_margin
+        WHERE date = ?
+          AND financing_balance > 0
+          AND (CAST(securities_balance AS REAL) / CAST(financing_balance AS REAL)) * 100.0 >= ?
+        ORDER BY short_margin_ratio DESC, code ASC
+        """,
+        (latest.isoformat(), float(min_ratio_pct)),
+    ).fetchall()
+
+    out = [
+        {
+            "code": str(row["code"]),
+            "name": str(row["name"]),
+            "financing_balance": int(row["financing_balance"]),
+            "financing_change": int(row["financing_change"]),
+            "securities_balance": int(row["securities_balance"]),
+            "securities_change": int(row["securities_change"]),
+            "short_margin_ratio": float(row["short_margin_ratio"]),
+        }
+        for row in rows
+    ]
+    return out, latest
+
+
 def has_day(conn: sqlite3.Connection, d: dt.date) -> bool:
     """Return whether the database contains metadata for a trading date."""
     cur = conn.execute(
@@ -473,6 +724,10 @@ def prune_to_last_n_days(
         )
         conn.execute(
             "DELETE FROM inst_trades WHERE date NOT IN (SELECT date FROM day_meta ORDER BY date DESC LIMIT ?)",
+            (int(keep_trading_days),),
+        )
+        conn.execute(
+            "DELETE FROM stock_margin WHERE date NOT IN (SELECT date FROM day_meta ORDER BY date DESC LIMIT ?)",
             (int(keep_trading_days),),
         )
         conn.execute(

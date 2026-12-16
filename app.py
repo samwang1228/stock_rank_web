@@ -38,8 +38,11 @@ from stock_db import (
     select_institution_net_buy_rank,
     select_institution_net_buy_rank_full,
     select_institution_trades_for_code,
+    select_margin_change_candidates,
     select_market_cap_top,
     select_market_overview,
+    select_short_margin_ratio_candidates,
+    select_stock_margin_for_code,
     upsert_bars_partial,
     upsert_market_caps,
 )
@@ -529,6 +532,31 @@ def _volume_change_directions(volumes: list[float | None]) -> list[int]:
         directions.append(direction)
         previous = volume
     return directions
+
+
+def _summarize_margin_rows(
+    margin_rows: list[dict[str, object]],
+) -> dict[str, object] | None:
+    """Summarize recent per-stock margin/short rows (ordered newest first)."""
+    if not margin_rows:
+        return None
+    latest = margin_rows[0]
+    return {
+        "latest_date": latest["date"],
+        "financing_balance": int(latest["financing_balance"]),
+        "financing_change": int(latest["financing_change"]),
+        "securities_balance": int(latest["securities_balance"]),
+        "securities_change": int(latest["securities_change"]),
+        "short_margin_ratio": latest["short_margin_ratio"],
+        "financing_usage_pct": latest["financing_usage_pct"],
+        "financing_change_sum": sum(
+            int(row["financing_change"]) for row in margin_rows
+        ),
+        "securities_change_sum": sum(
+            int(row["securities_change"]) for row in margin_rows
+        ),
+        "days_count": len(margin_rows),
+    }
 
 
 def create_app() -> Flask:
@@ -1142,6 +1170,8 @@ def create_app() -> Flask:
         plot_json = None
         risk_metrics = None
         institution_rows = []
+        margin_rows = []
+        margin_summary = None
 
         if code:
             with db_session(db_path) as conn:
@@ -1150,6 +1180,10 @@ def create_app() -> Flask:
                 institution_rows = select_institution_trades_for_code(
                     conn, code=code, days=10
                 )
+                margin_rows = select_stock_margin_for_code(
+                    conn, code=code, days=10
+                )
+                margin_summary = _summarize_margin_rows(margin_rows)
 
                 # Best-effort OTC (TPEX) backfill: only when we already know this
                 # code is TPEX and DB bars are insufficient.
@@ -1329,6 +1363,8 @@ def create_app() -> Flask:
             plot_json=plot_json,
             risk_metrics=risk_metrics,
             institution_rows=institution_rows,
+            margin_rows=margin_rows,
+            margin_summary=margin_summary,
         )
 
     @app.route("/watchlist", methods=["GET", "POST"])
@@ -1360,6 +1396,10 @@ def create_app() -> Flask:
                 institution_rows = select_institution_trades_for_code(
                     conn, code=code, days=10
                 )
+                margin_rows = select_stock_margin_for_code(
+                    conn, code=code, days=10
+                )
+                margin_summary = _summarize_margin_rows(margin_rows)
                 plot_json = None
                 if bars:
                     import plotly.graph_objects as go
@@ -1480,6 +1520,8 @@ def create_app() -> Flask:
                         "name": name,
                         "plot_json": plot_json,
                         "institution_rows": institution_rows,
+                        "margin_rows": margin_rows,
+                        "margin_summary": margin_summary,
                     }
                 )
 
@@ -1940,6 +1982,19 @@ def create_app() -> Flask:
                 return None
             return v if v > 0 else None
 
+        def to_nonneg_float(value: str | None) -> float | None:
+            """Parse a non-negative float query value, or return None."""
+            if value is None:
+                return None
+            s = str(value).strip()
+            if not s:
+                return None
+            try:
+                v = float(s)
+            except ValueError:
+                return None
+            return v if v >= 0 else None
+
         n_days = to_int(request.args.get("n_days"))
         n_topk = to_int(request.args.get("n_topk"))
         m_days = to_int(request.args.get("m_days"))
@@ -1951,9 +2006,19 @@ def create_app() -> Flask:
         v_topk = to_int(request.args.get("v_topk"))
         t_days = to_int(request.args.get("t_days"))
         t_topk = to_int(request.args.get("t_topk"))
+        margin_days = to_int(request.args.get("margin_days"))
+        margin_dir = (request.args.get("margin_dir") or "").strip().lower()
+        min_short_ratio = to_nonneg_float(request.args.get("min_short_ratio"))
         market_regime = (
             (request.args.get("market_regime") or "").strip().lower()
         )
+
+        margin_dir_options = [
+            ("decrease", "融資減少（籌碼沉澱）"),
+            ("increase", "融資增加"),
+        ]
+        if margin_dir not in {key for key, _ in margin_dir_options}:
+            margin_dir = ""
 
         vol_windows = [1, 3, 5, 10, 15]
         if v_days is not None and v_days not in vol_windows:
@@ -1989,6 +2054,8 @@ def create_app() -> Flask:
             "inst": bool(m_days and m_topk and inst and asof),
             "inst_consecutive": bool(c_days and inst and asof),
             "cap": bool(cap_topl),
+            "margin_change": bool(margin_days and margin_dir),
+            "short_ratio": bool(min_short_ratio is not None),
             "market_regime": bool(market_regime),
         }
 
@@ -2014,6 +2081,10 @@ def create_app() -> Flask:
                 t_days=t_days,
                 t_topk=t_topk,
                 turn_windows=turn_windows,
+                margin_days=margin_days,
+                margin_dir=margin_dir,
+                margin_dir_options=margin_dir_options,
+                min_short_ratio=min_short_ratio,
                 inst_options=inst_options,
                 market_context=market_context,
                 market_regime=market_regime,
@@ -2023,7 +2094,7 @@ def create_app() -> Flask:
                 note=(
                     "大盤狀態需搭配至少一個個股條件。"
                     if used["market_regime"]
-                    else "請至少選一個條件（漲幅 / 成交值 / 量能提升 / 法人買超 / 市值）。"
+                    else "請至少選一個條件（漲幅 / 成交值 / 量能提升 / 法人買超 / 融資融券 / 市值）。"
                 ),
             )
 
@@ -2153,6 +2224,66 @@ def create_app() -> Flask:
                             r["market_cap"]
                         )
 
+            # 7) 融資增減方向（近 N 個資券交易日）
+            margin_data_missing = False
+            if used["margin_change"] and margin_days and margin_dir:
+                margin_rows_cand, margin_dates = (
+                    select_margin_change_candidates(
+                        conn, days=margin_days, direction=margin_dir
+                    )
+                )
+                if len(margin_dates) < margin_days:
+                    margin_data_missing = True
+                    hard_fail = True
+                else:
+                    codes = {str(r["code"]) for r in margin_rows_cand}
+                    code_set = (
+                        codes if code_set is None else (code_set & codes)
+                    )
+                    for r in margin_rows_cand:
+                        code = str(r["code"])
+                        metrics.setdefault(code, {})["name"] = str(r["name"])
+                        metrics.setdefault(code, {})[
+                            "financing_change_sum"
+                        ] = int(r["financing_change_sum"])
+                        metrics.setdefault(code, {})["financing_balance"] = (
+                            int(r["financing_balance"])
+                        )
+                        metrics.setdefault(code, {})["securities_balance"] = (
+                            int(r["securities_balance"])
+                        )
+                        metrics.setdefault(code, {})["short_margin_ratio"] = (
+                            r["short_margin_ratio"]
+                        )
+
+            # 8) 券資比 >= X%（最新資券交易日）
+            if used["short_ratio"] and min_short_ratio is not None:
+                short_rows_cand, short_date = (
+                    select_short_margin_ratio_candidates(
+                        conn, min_ratio_pct=min_short_ratio
+                    )
+                )
+                if short_date is None:
+                    margin_data_missing = True
+                    hard_fail = True
+                else:
+                    codes = {str(r["code"]) for r in short_rows_cand}
+                    code_set = (
+                        codes if code_set is None else (code_set & codes)
+                    )
+                    for r in short_rows_cand:
+                        code = str(r["code"])
+                        metrics.setdefault(code, {})["name"] = str(r["name"])
+                        metrics.setdefault(code, {})["financing_balance"] = (
+                            int(r["financing_balance"])
+                        )
+                        metrics.setdefault(code, {})["securities_balance"] = (
+                            int(r["securities_balance"])
+                        )
+                        metrics.setdefault(code, {})["short_margin_ratio"] = (
+                            float(r["short_margin_ratio"])
+                        )
+
             if (
                 used["market_regime"]
                 and market_context["regime"] != market_regime
@@ -2227,6 +2358,16 @@ def create_app() -> Flask:
                 or "你有設定連續買超條件，但近 C 個交易日法人資料可能不足；請先按上方『更新DB』補齊。"
             )
 
+        if (
+            (used["margin_change"] or used["short_ratio"])
+            and not results
+            and margin_data_missing
+        ):
+            note = (
+                note
+                or "你有設定融資／融券條件，但 DB 資券資料不足；請先按上方『更新DB』或大盤頁『更新大盤資料』補齊。"
+            )
+
         return render_template(
             "strategy.html",
             asof=asof,
@@ -2243,6 +2384,10 @@ def create_app() -> Flask:
             t_days=t_days,
             t_topk=t_topk,
             turn_windows=turn_windows,
+            margin_days=margin_days,
+            margin_dir=margin_dir,
+            margin_dir_options=margin_dir_options,
+            min_short_ratio=min_short_ratio,
             inst_options=inst_options,
             market_context=market_context,
             market_regime=market_regime,

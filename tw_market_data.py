@@ -46,6 +46,25 @@ class InstitutionTrade:
     market: str  # TWSE | TPEX
 
 
+@dataclass(frozen=True)
+class MarginTrade:
+    """Represent one stock's daily margin and short-selling balances (in lots)."""
+
+    date: dt.date
+    code: str
+    name: str
+    market: str  # TWSE | TPEX
+    financing_prev: int
+    financing_balance: int
+    financing_change: int
+    financing_limit: int
+    securities_prev: int
+    securities_balance: int
+    securities_change: int
+    securities_limit: int
+    offset: int
+
+
 def _to_roc_date(d: dt.date) -> str:
     """Format a date as a slash-separated ROC calendar date."""
     return f"{d.year - 1911:03d}/{d.month:02d}/{d.day:02d}"
@@ -834,6 +853,131 @@ def fetch_daily_bars(
     return _parse_twse_daily(twse_payload, d), _parse_tpex_daily(
         tpex_payload, d
     )
+
+
+def _twse_margin_url(d: dt.date) -> str:
+    """Build the TWSE MI_MARGN endpoint URL for a date."""
+    return (
+        "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN"
+        f"?response=json&date={d:%Y%m%d}&selectType=ALL"
+    )
+
+
+def parse_twse_margin_trades(payload: object, d: dt.date) -> list[MarginTrade]:
+    """Parse TWSE MI_MARGN response into per-stock margin and short-sale rows."""
+    if not isinstance(payload, dict):
+        return []
+    if str(payload.get("stat") or "").upper() != "OK":
+        return []
+
+    tables: list[dict] = []
+    for key in ("tables", "data"):
+        raw_tables = payload.get(key)
+        if isinstance(raw_tables, list):
+            tables.extend(t for t in raw_tables if isinstance(t, dict))
+
+    for table in tables:
+        fields = [
+            str(x).strip()
+            for x in (table.get("fields") or table.get("columns") or [])
+        ]
+        rows = table.get("data") or []
+        if not isinstance(rows, list) or "代號" not in fields or "名稱" not in fields:
+            continue
+
+        code_idx = fields.index("代號")
+        name_idx = fields.index("名稱")
+        prev_indices = [i for i, f in enumerate(fields) if f == "前日餘額"]
+        today_indices = [i for i, f in enumerate(fields) if f == "今日餘額"]
+        limit_indices = [
+            i for i, f in enumerate(fields) if "限額" in f
+        ]
+        offset_idx = fields.index("資券互抵") if "資券互抵" in fields else None
+
+        if len(prev_indices) < 2 or len(today_indices) < 2:
+            continue
+
+        f_prev_idx, s_prev_idx = prev_indices[0], prev_indices[1]
+        f_today_idx, s_today_idx = today_indices[0], today_indices[1]
+        f_limit_idx = limit_indices[0] if len(limit_indices) >= 1 else None
+        s_limit_idx = limit_indices[1] if len(limit_indices) >= 2 else None
+        required_max = max(
+            code_idx, name_idx, f_prev_idx, f_today_idx, s_prev_idx, s_today_idx
+        )
+
+        out: list[MarginTrade] = []
+        for raw in rows:
+            if not isinstance(raw, list) or len(raw) <= required_max:
+                continue
+            code = str(raw[code_idx]).strip()
+            name = str(raw[name_idx]).strip()
+            if not code or not name:
+                continue
+
+            f_prev = _parse_int(raw[f_prev_idx])
+            f_bal = _parse_int(raw[f_today_idx])
+            s_prev = _parse_int(raw[s_prev_idx])
+            s_bal = _parse_int(raw[s_today_idx])
+            if None in {f_prev, f_bal, s_prev, s_bal}:
+                continue
+
+            f_limit = (
+                _parse_int(raw[f_limit_idx])
+                if f_limit_idx is not None and len(raw) > f_limit_idx
+                else None
+            )
+            s_limit = (
+                _parse_int(raw[s_limit_idx])
+                if s_limit_idx is not None and len(raw) > s_limit_idx
+                else None
+            )
+            offset_val = (
+                _parse_int(raw[offset_idx])
+                if offset_idx is not None and len(raw) > offset_idx
+                else None
+            )
+
+            out.append(
+                MarginTrade(
+                    date=d,
+                    code=code,
+                    name=name,
+                    market="TWSE",
+                    financing_prev=int(f_prev),
+                    financing_balance=int(f_bal),
+                    financing_change=int(f_bal) - int(f_prev),
+                    financing_limit=int(f_limit or 0),
+                    securities_prev=int(s_prev),
+                    securities_balance=int(s_bal),
+                    securities_change=int(s_bal) - int(s_prev),
+                    securities_limit=int(s_limit or 0),
+                    offset=int(offset_val or 0),
+                )
+            )
+        return out
+
+    return []
+
+
+def fetch_twse_margin_trades(
+    d: dt.date,
+    *,
+    cache_dir: str,
+    use_cache: bool = True,
+) -> list[MarginTrade]:
+    """Fetch TWSE MI_MARGN per-stock margin/short rows, sharing the market cache."""
+    if d.weekday() >= 5:
+        return []
+    try:
+        payload = _load_or_fetch_json_any(
+            cache_dir,
+            f"market_margin_{d:%Y%m%d}",
+            _twse_margin_url(d),
+            use_cache=use_cache,
+        )
+    except Exception:
+        return []
+    return parse_twse_margin_trades(payload, d)
 
 
 def iter_calendar_days_back(end_date: dt.date) -> Iterable[dt.date]:

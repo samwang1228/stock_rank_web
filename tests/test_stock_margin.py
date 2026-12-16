@@ -1,0 +1,330 @@
+"""Tests for per-stock margin/short-sale parsing, storage, and strategy filters."""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import tempfile
+import unittest
+
+from stock_db import (
+    db_session,
+    select_margin_change_candidates,
+    select_short_margin_ratio_candidates,
+    select_stock_margin_for_code,
+    upsert_bars,
+    upsert_stock_margin,
+)
+from tw_market_data import DailyBar, MarginTrade, parse_twse_margin_trades
+
+
+class ParseTwseMarginTradesTests(unittest.TestCase):
+    """Verify TWSE MI_MARGN payload parsing into per-stock margin records."""
+
+    def test_parses_stock_table_and_skips_market_summary_table(self) -> None:
+        payload = {
+            "stat": "OK",
+            "date": "20261214",
+            "tables": [
+                {
+                    "title": "115年12月14日 信用交易統計",
+                    "fields": ["項目", "買進", "賣出", "現金(券)償還", "前日餘額", "今日餘額"],
+                    "data": [["融資(交易單位)", "100", "90", "0", "1,000", "1,010"]],
+                },
+                {
+                    "title": "115年12月14日 融資融券彙總 (全部)",
+                    "fields": [
+                        "代號",
+                        "名稱",
+                        "買進",
+                        "賣出",
+                        "現金償還",
+                        "前日餘額",
+                        "今日餘額",
+                        "次一營業日限額",
+                        "買進",
+                        "賣出",
+                        "現券償還",
+                        "前日餘額",
+                        "今日餘額",
+                        "次一營業日限額",
+                        "資券互抵",
+                        "註記",
+                    ],
+                    "data": [
+                        [
+                            "2330",
+                            "台積電",
+                            "100",
+                            "250",
+                            "0",
+                            "20,000",
+                            "19,850",
+                            "6,000,000",
+                            "10",
+                            "60",
+                            "0",
+                            "1,000",
+                            "1,050",
+                            "6,000,000",
+                            "15",
+                            " ",
+                        ],
+                        [
+                            "0050",
+                            "元大台灣50",
+                            "50",
+                            "20",
+                            "0",
+                            "5,000",
+                            "5,030",
+                            "100,000",
+                            "0",
+                            "0",
+                            "0",
+                            "0",
+                            "0",
+                            "100,000",
+                            "0",
+                            " ",
+                        ],
+                    ],
+                },
+            ],
+        }
+
+        trades = parse_twse_margin_trades(payload, dt.date(2026, 12, 14))
+        self.assertEqual(len(trades), 2)
+
+        tsmc = trades[0]
+        self.assertEqual(tsmc.code, "2330")
+        self.assertEqual(tsmc.name, "台積電")
+        self.assertEqual(tsmc.financing_prev, 20000)
+        self.assertEqual(tsmc.financing_balance, 19850)
+        self.assertEqual(tsmc.financing_change, -150)
+        self.assertEqual(tsmc.financing_limit, 6000000)
+        self.assertEqual(tsmc.securities_prev, 1000)
+        self.assertEqual(tsmc.securities_balance, 1050)
+        self.assertEqual(tsmc.securities_change, 50)
+        self.assertEqual(tsmc.offset, 15)
+
+
+class StockMarginDbTests(unittest.TestCase):
+    """Verify stock_margin persistence and strategy query helpers."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "test.db")
+        self.d1 = dt.date(2026, 12, 11)
+        self.d2 = dt.date(2026, 12, 14)
+
+        with db_session(self.db_path) as conn:
+            upsert_stock_margin(
+                conn,
+                self.d1,
+                [
+                    MarginTrade(
+                        date=self.d1,
+                        code="2330",
+                        name="台積電",
+                        market="TWSE",
+                        financing_prev=1000,
+                        financing_balance=950,
+                        financing_change=-50,
+                        financing_limit=10000,
+                        securities_prev=100,
+                        securities_balance=120,
+                        securities_change=20,
+                        securities_limit=10000,
+                        offset=5,
+                    ),
+                    MarginTrade(
+                        date=self.d1,
+                        code="2317",
+                        name="鴻海",
+                        market="TWSE",
+                        financing_prev=500,
+                        financing_balance=600,
+                        financing_change=100,
+                        financing_limit=10000,
+                        securities_prev=10,
+                        securities_balance=12,
+                        securities_change=2,
+                        securities_limit=10000,
+                        offset=1,
+                    ),
+                ],
+            )
+            upsert_stock_margin(
+                conn,
+                self.d2,
+                [
+                    MarginTrade(
+                        date=self.d2,
+                        code="2330",
+                        name="台積電",
+                        market="TWSE",
+                        financing_prev=950,
+                        financing_balance=900,
+                        financing_change=-50,
+                        financing_limit=10000,
+                        securities_prev=120,
+                        securities_balance=180,
+                        securities_change=60,
+                        securities_limit=10000,
+                        offset=8,
+                    ),
+                    MarginTrade(
+                        date=self.d2,
+                        code="2317",
+                        name="鴻海",
+                        market="TWSE",
+                        financing_prev=600,
+                        financing_balance=650,
+                        financing_change=50,
+                        financing_limit=10000,
+                        securities_prev=12,
+                        securities_balance=13,
+                        securities_change=1,
+                        securities_limit=10000,
+                        offset=0,
+                    ),
+                    MarginTrade(
+                        date=self.d2,
+                        code="9999",
+                        name="零融資測試",
+                        market="TWSE",
+                        financing_prev=0,
+                        financing_balance=0,
+                        financing_change=0,
+                        financing_limit=0,
+                        securities_prev=5,
+                        securities_balance=5,
+                        securities_change=0,
+                        securities_limit=0,
+                        offset=0,
+                    ),
+                ],
+            )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_select_stock_margin_for_code_computes_ratios(self) -> None:
+        with db_session(self.db_path) as conn:
+            rows = select_stock_margin_for_code(conn, code="2330", days=10)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["date"], "2026-12-14")
+            self.assertAlmostEqual(float(rows[0]["short_margin_ratio"]), 20.0)
+            self.assertAlmostEqual(float(rows[0]["financing_usage_pct"]), 9.0)
+
+            zero_rows = select_stock_margin_for_code(conn, code="9999", days=10)
+            self.assertEqual(len(zero_rows), 1)
+            self.assertIsNone(zero_rows[0]["short_margin_ratio"])
+            self.assertIsNone(zero_rows[0]["financing_usage_pct"])
+
+    def test_select_margin_change_candidates_filters_by_direction(self) -> None:
+        with db_session(self.db_path) as conn:
+            dec_rows, dec_dates = select_margin_change_candidates(
+                conn, days=2, direction="decrease"
+            )
+            self.assertEqual(dec_dates, [self.d1, self.d2])
+            self.assertEqual([r["code"] for r in dec_rows], ["2330"])
+            self.assertEqual(dec_rows[0]["financing_change_sum"], -100)
+
+            inc_rows, _ = select_margin_change_candidates(
+                conn, days=2, direction="increase"
+            )
+            self.assertEqual([r["code"] for r in inc_rows], ["2317"])
+            self.assertEqual(inc_rows[0]["financing_change_sum"], 150)
+
+            empty_rows, _ = select_margin_change_candidates(
+                conn, days=5, direction="decrease"
+            )
+            self.assertEqual(empty_rows, [])
+
+    def test_select_short_margin_ratio_candidates(self) -> None:
+        with db_session(self.db_path) as conn:
+            rows, latest = select_short_margin_ratio_candidates(
+                conn, min_ratio_pct=10.0
+            )
+            self.assertEqual(latest, self.d2)
+            self.assertEqual([r["code"] for r in rows], ["2330"])
+            self.assertAlmostEqual(float(rows[0]["short_margin_ratio"]), 20.0)
+
+
+class MarginWebRoutesTests(unittest.TestCase):
+    """Verify /kline and /strategy render margin/short data and filters."""
+
+    def test_kline_and_strategy_margin_routes(self) -> None:
+        try:
+            from app import create_app
+        except ImportError:
+            self.skipTest("Flask/pandas not available in this Python environment")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "web.db")
+            d1 = dt.date(2026, 12, 11)
+            d2 = dt.date(2026, 12, 14)
+            now = dt.datetime.now(dt.timezone.utc)
+            with db_session(db_path) as conn:
+                upsert_bars(
+                    conn,
+                    d1,
+                    [
+                        DailyBar(d1, "2330", "台積電", 1000, 1010, 995, 1005, 10000, "TWSE"),
+                    ],
+                    fetched_at=now,
+                )
+                upsert_bars(
+                    conn,
+                    d2,
+                    [
+                        DailyBar(d2, "2330", "台積電", 1005, 1020, 1000, 1015, 12000, "TWSE"),
+                    ],
+                    fetched_at=now,
+                )
+                upsert_stock_margin(
+                    conn,
+                    d1,
+                    [
+                        MarginTrade(d1, "2330", "台積電", "TWSE", 1000, 950, -50, 10000, 100, 120, 20, 10000, 5),
+                    ],
+                )
+                upsert_stock_margin(
+                    conn,
+                    d2,
+                    [
+                        MarginTrade(d2, "2330", "台積電", "TWSE", 950, 900, -50, 10000, 120, 180, 60, 10000, 8),
+                    ],
+                )
+
+            old_db = os.environ.get("STOCK_DB_PATH")
+            os.environ["STOCK_DB_PATH"] = db_path
+            try:
+                app = create_app()
+                client = app.test_client()
+
+                kline_resp = client.get("/kline?code=2330")
+                self.assertEqual(kline_resp.status_code, 200)
+                kline_html = kline_resp.get_data(as_text=True)
+                self.assertIn("近十個交易日融資／融券與券資比（張）", kline_html)
+                self.assertIn("20.00%", kline_html)
+
+                strat_resp = client.get(
+                    "/strategy?margin_days=2&margin_dir=decrease&min_short_ratio=15"
+                )
+                self.assertEqual(strat_resp.status_code, 200)
+                strat_html = strat_resp.get_data(as_text=True)
+                self.assertIn("2330", strat_html)
+                self.assertIn("-100", strat_html)
+                self.assertIn("20.00%", strat_html)
+            finally:
+                if old_db is None:
+                    os.environ.pop("STOCK_DB_PATH", None)
+                else:
+                    os.environ["STOCK_DB_PATH"] = old_db
+
+
+if __name__ == "__main__":
+    unittest.main()

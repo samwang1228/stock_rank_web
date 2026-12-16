@@ -52,6 +52,20 @@
       </label>
     </div>
     <div class="row" style="margin-top: 10px;">
+      <strong>融資／融券（上市）</strong>
+      <label>近 N 日融資變化：<input type="number" name="margin_days" value="{{ margin_days or '' }}" placeholder="例如 5" /></label>
+      <label>
+        方向：
+        <select name="margin_dir" style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
+          <option value="" {% if not margin_dir %}selected{% endif %}>(不採用)</option>
+          {% for key, label in margin_dir_options %}
+            <option value="{{ key }}" {% if margin_dir == key %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>券資比 >=：<input type="number" step="0.1" min="0" name="min_short_ratio" value="{{ min_short_ratio if min_short_ratio is not none else '' }}" placeholder="例如 10" />%</label>
+    </div>
+    <div class="row" style="margin-top: 10px;">
       <strong>市值</strong>
       <label>前L：<input type="number" name="cap_topl" value="{{ cap_topl or '' }}" placeholder="例如 200" /></label>
       <span class="muted">（需要先按上方「更新市值」建立快照）</span>
@@ -94,6 +108,10 @@
           {% if used.vol %}<th class="num">變化(%)</th>{% endif %}
           {% if used.inst %}<th class="num">買超股數</th>{% endif %}
           {% if used.inst_consecutive %}<th class="num">連續買超天數</th>{% endif %}
+          {% if used.margin_change %}<th class="num">近{{ margin_days }}日融資增減(張)</th>{% endif %}
+          {% if used.margin_change or used.short_ratio %}<th class="num">融資餘額(張)</th>{% endif %}
+          {% if used.margin_change or used.short_ratio %}<th class="num">融券餘額(張)</th>{% endif %}
+          {% if used.margin_change or used.short_ratio %}<th class="num">券資比(%)</th>{% endif %}
           {% if used.cap %}<th class="num">市值(元)</th>{% endif %}
         </tr>
       </thead>
@@ -108,11 +126,15 @@
             {% if used.vol %}<td class="num">{% if r.vol_pct is not none %}{{ '%.2f'|format(r.vol_pct) }}{% else %}-{% endif %}</td>{% endif %}
             {% if used.inst %}<td class="num">{% if r.inst_net is not none %}{{ '{:,}'.format(r.inst_net) }}{% else %}-{% endif %}</td>{% endif %}
             {% if used.inst_consecutive %}<td class="num">{% if r.inst_consecutive_days is not none %}{{ r.inst_consecutive_days }}{% else %}-{% endif %}</td>{% endif %}
+            {% if used.margin_change %}<td class="num {% if r.financing_change_sum is not none and r.financing_change_sum > 0 %}positive{% elif r.financing_change_sum is not none and r.financing_change_sum < 0 %}negative{% endif %}">{% if r.financing_change_sum is not none %}{{ '{:+,}'.format(r.financing_change_sum) }}{% else %}-{% endif %}</td>{% endif %}
+            {% if used.margin_change or used.short_ratio %}<td class="num">{% if r.financing_balance is not none %}{{ '{:,}'.format(r.financing_balance) }}{% else %}-{% endif %}</td>{% endif %}
+            {% if used.margin_change or used.short_ratio %}<td class="num">{% if r.securities_balance is not none %}{{ '{:,}'.format(r.securities_balance) }}{% else %}-{% endif %}</td>{% endif %}
+            {% if used.margin_change or used.short_ratio %}<td class="num">{% if r.short_margin_ratio is not none %}{{ '%.2f'|format(r.short_margin_ratio) }}%{% else %}-{% endif %}</td>{% endif %}
             {% if used.cap %}<td class="num">{% if r.mcap is not none %}{{ '{:,}'.format(r.mcap) }}{% else %}-{% endif %}</td>{% endif %}
           </tr>
         {% endfor %}
         {% if rows|length == 0 %}
-          {% set cols = 2 + (1 if used.returns else 0) + (1 if used.turn else 0) + (2 if used.vol else 0) + (1 if used.inst else 0) + (1 if used.inst_consecutive else 0) + (1 if used.cap else 0) %}
+          {% set cols = 2 + (1 if used.returns else 0) + (1 if used.turn else 0) + (2 if used.vol else 0) + (1 if used.inst else 0) + (1 if used.inst_consecutive else 0) + (1 if used.margin_change else 0) + (3 if (used.margin_change or used.short_ratio) else 0) + (1 if used.cap else 0) %}
           <tr>
             <td colspan="{{ cols }}" class="muted">（沒有結果）</td>
           </tr>

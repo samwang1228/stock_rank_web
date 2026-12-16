@@ -9,6 +9,7 @@ from stock_db import (
     prune_to_last_n_days,
     upsert_bars,
     upsert_institution_trades,
+    upsert_stock_margin,
 )
 from tw_market_data import (
     fetch_daily_bars,
@@ -16,6 +17,7 @@ from tw_market_data import (
     fetch_tpex_institution_trades,
     fetch_twse_daily_bars,
     fetch_twse_institution_trades,
+    fetch_twse_margin_trades,
     iter_calendar_days_back,
 )
 
@@ -52,6 +54,9 @@ def sync_last_n_trading_days(
         conn.execute(
             "DELETE FROM inst_trades WHERE strftime('%w', date) IN ('0','6')"
         )
+        conn.execute(
+            "DELETE FROM stock_margin WHERE strftime('%w', date) IN ('0','6')"
+        )
 
     # 清除「疑似休市日誤寫」：TWSE=0 但 TPEX>0。
     # 實務上台股休市多半兩市場同步；若出現 TPEX-only，通常是 TPEx 端點回前一交易日資料造成。
@@ -66,6 +71,7 @@ def sync_last_n_trading_days(
         for ds in bad_dates:
             conn.execute("DELETE FROM bars WHERE date=?", (ds,))
             conn.execute("DELETE FROM inst_trades WHERE date=?", (ds,))
+            conn.execute("DELETE FROM stock_margin WHERE date=?", (ds,))
             conn.execute("DELETE FROM day_meta WHERE date=?", (ds,))
 
     def day_counts(d: dt.date) -> tuple[int, int] | None:
@@ -132,6 +138,64 @@ def sync_last_n_trading_days(
                 (d.isoformat(), str(market).upper(), now_utc, count_i, status),
             )
 
+    def has_stock_margin(d: dt.date, *, market: str = "TWSE") -> bool:
+        """Check whether per-stock margin rows exist for a market and date."""
+        row = conn.execute(
+            "SELECT 1 FROM stock_margin WHERE date=? AND market=? LIMIT 1",
+            (d.isoformat(), str(market).upper()),
+        ).fetchone()
+        return row is not None
+
+    def margin_attempted(d: dt.date, *, market: str = "TWSE") -> bool:
+        """Return whether a margin fetch attempt is already complete."""
+        row = conn.execute(
+            "SELECT count, status FROM margin_fetch_meta WHERE date=? AND market=? LIMIT 1",
+            (d.isoformat(), str(market).upper()),
+        ).fetchone()
+        if row is None:
+            return False
+        if int(row["count"] or 0) > 0:
+            return True
+        return str(row["status"] or "updated") != "pending"
+
+    def mark_margin_attempt(
+        d: dt.date, *, market: str = "TWSE", count: int
+    ) -> None:
+        """Persist margin fetch count and its completion status."""
+        now_local = dt.datetime.now()
+        now_utc = dt.datetime.now(dt.timezone.utc).isoformat(
+            timespec="seconds"
+        )
+        count_i = int(count)
+        if count_i > 0:
+            status = "updated"
+        elif d == end_date and now_local.time() < dt.time(21, 30):
+            status = "pending"
+        else:
+            status = "updated"
+        with conn:
+            conn.execute(
+                "INSERT INTO margin_fetch_meta(date, market, fetched_at, count, status) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(date, market) DO UPDATE SET "
+                "fetched_at=excluded.fetched_at, count=excluded.count, status=excluded.status",
+                (d.isoformat(), str(market).upper(), now_utc, count_i, status),
+            )
+
+    def sync_margin_for_day(d: dt.date) -> int:
+        """Fetch and persist TWSE per-stock margin data if not yet complete."""
+        if has_stock_margin(d, market="TWSE") or margin_attempted(
+            d, market="TWSE"
+        ):
+            return 0
+        log(f"補抓資券：{d.isoformat()}（TWSE MI_MARGN）")
+        margin_trades = fetch_twse_margin_trades(
+            d, cache_dir=cache_dir, use_cache=use_cache
+        )
+        if margin_trades:
+            upsert_stock_margin(conn, d, margin_trades)
+        mark_margin_attempt(d, market="TWSE", count=len(margin_trades))
+        return len(margin_trades)
+
     def is_known_non_trading(d: dt.date) -> bool:
         """Check whether a calendar date is recorded as a non-trading day."""
         row = conn.execute(
@@ -195,6 +259,7 @@ def sync_last_n_trading_days(
                 if tpex_trades:
                     upsert_institution_trades(conn, day, tpex_trades)
                 mark_inst_attempt(day, market="TPEX", count=len(tpex_trades))
+            sync_margin_for_day(day)
             continue
 
         # 若已有其中一邊的行情資料，但另一邊缺漏，補抓缺的市場。
@@ -262,6 +327,8 @@ def sync_last_n_trading_days(
                         day, market="TPEX", count=len(tpex_trades)
                     )
 
+                sync_margin_for_day(day)
+
             continue
 
         # 否則抓一次該日資料，補齊缺漏
@@ -306,6 +373,8 @@ def sync_last_n_trading_days(
                 upsert_institution_trades(conn, day, inst_tpex)
             mark_inst_attempt(day, market="TPEX", count=len(inst_tpex))
 
+        margin_count = sync_margin_for_day(day) if twse else 0
+
         counts_after = day_counts(day)
         if counts_after is None or (
             counts_after[0] <= 0 and counts_after[1] <= 0
@@ -325,6 +394,9 @@ def sync_last_n_trading_days(
                     "DELETE FROM inst_trades WHERE date=?", (day.isoformat(),)
                 )
                 conn.execute(
+                    "DELETE FROM stock_margin WHERE date=?", (day.isoformat(),)
+                )
+                conn.execute(
                     "DELETE FROM day_meta WHERE date=?", (day.isoformat(),)
                 )
             mark_non_trading(day, reason="tpex_only")
@@ -332,7 +404,7 @@ def sync_last_n_trading_days(
 
         collected.append(day)
         log(
-            f"寫入：TWSE={counts_after[0]}、TPEX={counts_after[1]}、T86={len(inst_twse)}、TPEX3I={len(inst_tpex)}"
+            f"寫入：TWSE={counts_after[0]}、TPEX={counts_after[1]}、T86={len(inst_twse)}、TPEX3I={len(inst_tpex)}、資券={margin_count}"
         )
         time.sleep(per_day_delay + random.random() * 0.5)
 

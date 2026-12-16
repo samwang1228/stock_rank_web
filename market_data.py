@@ -11,8 +11,12 @@ from typing import Any, Callable
 
 import pandas as pd
 
-from stock_db import upsert_market_overview
-from tw_market_data import _load_or_fetch_json_any, fetch_twse_daily_bars
+from stock_db import upsert_market_overview, upsert_stock_margin
+from tw_market_data import (
+    _load_or_fetch_json_any,
+    fetch_twse_daily_bars,
+    parse_twse_margin_trades,
+)
 
 TWSE_INDEX_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?response=json&date={date}&type=IND"
 TWSE_INDEX_INTRADAY_URL = "https://www.twse.com.tw/exchangeReport/MI_5MINS_INDEX?response=json&date={date}"
@@ -532,19 +536,25 @@ def sync_market_overview(
             continue
 
         if saved_count < recent_days:
-            for key, prefix, url, parser in (
-                ("融資", "margin", TWSE_MARGIN_URL, _find_margin),
-            ):
-                try:
-                    row.update(parser(_fetch(cache_dir, prefix, url, current)))
-                except (
-                    OSError,
-                    RuntimeError,
-                    TypeError,
-                    ValueError,
-                    KeyError,
-                ) as exc:
-                    errors.append(f"{current}: {key} {exc}")
+            margin_payload = None
+            try:
+                margin_payload = _fetch(
+                    cache_dir, "margin", TWSE_MARGIN_URL, current
+                )
+                row.update(_find_margin(margin_payload))
+                margin_trades = parse_twse_margin_trades(
+                    margin_payload, current
+                )
+                if margin_trades:
+                    upsert_stock_margin(conn, current, margin_trades)
+            except (
+                OSError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+                KeyError,
+            ) as exc:
+                errors.append(f"{current}: 融資 {exc}")
 
             yahoo_values = yahoo_institutional.get(current.isoformat())
             if yahoo_values:
@@ -553,9 +563,10 @@ def sync_market_overview(
                 errors.append(f"{current}: Yahoo 法人金額資料缺少")
 
             try:
-                margin_payload = _fetch(
-                    cache_dir, "margin", TWSE_MARGIN_URL, current
-                )
+                if margin_payload is None:
+                    margin_payload = _fetch(
+                        cache_dir, "margin", TWSE_MARGIN_URL, current
+                    )
                 row.update(
                     _calculate_margin_maintenance(
                         conn,

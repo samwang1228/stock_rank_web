@@ -82,4 +82,51 @@
   {% elif code %}
     <p class="muted">查無這檔股票近十個交易日的法人資料。</p>
   {% endif %}
+
+  {% if code and margin_rows %}
+    <div class="spacer"></div>
+    <div class="card">
+      <h3>近十個交易日融資／融券與券資比（張）</h3>
+      {% if margin_summary %}
+        <p class="muted">
+          最新日期：{{ margin_summary.latest_date }}；
+          融資餘額 {{ '{:,}'.format(margin_summary.financing_balance) }} 張（近 {{ margin_summary.days_count }} 日累計
+          <span class="{% if margin_summary.financing_change_sum > 0 %}positive{% elif margin_summary.financing_change_sum < 0 %}negative{% endif %}">{{ '{:+,}'.format(margin_summary.financing_change_sum) }}</span> 張）；
+          融券餘額 {{ '{:,}'.format(margin_summary.securities_balance) }} 張；
+          券資比 {% if margin_summary.short_margin_ratio is not none %}{{ '%.2f'|format(margin_summary.short_margin_ratio) }}%{% else %}-{% endif %}
+          {% if margin_summary.financing_usage_pct is not none %}；融資使用率 {{ '%.2f'|format(margin_summary.financing_usage_pct) }}%{% endif %}
+        </p>
+      {% endif %}
+      <div class="table-card">
+        <table>
+          <thead>
+            <tr>
+              <th>日期</th>
+              <th class="num">融資餘額（張）</th>
+              <th class="num">融資增減（張）</th>
+              <th class="num">融券餘額（張）</th>
+              <th class="num">融券增減（張）</th>
+              <th class="num">券資比（%）</th>
+              <th class="num">資券互抵（張）</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in margin_rows %}
+              <tr>
+                <td>{{ row['date'] }}</td>
+                <td class="num">{{ '{:,}'.format(row['financing_balance']) }}</td>
+                <td class="num {% if row['financing_change'] > 0 %}positive{% elif row['financing_change'] < 0 %}negative{% endif %}">{{ '{:+,}'.format(row['financing_change']) }}</td>
+                <td class="num">{{ '{:,}'.format(row['securities_balance']) }}</td>
+                <td class="num {% if row['securities_change'] > 0 %}positive{% elif row['securities_change'] < 0 %}negative{% endif %}">{{ '{:+,}'.format(row['securities_change']) }}</td>
+                <td class="num">{% if row['short_margin_ratio'] is not none %}{{ '%.2f'|format(row['short_margin_ratio']) }}%{% else %}-{% endif %}</td>
+                <td class="num">{{ '{:,}'.format(row['offset']) }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {% elif code %}
+    <p class="muted">查無這檔股票的上市融資／融券資料（請按「更新DB」或「更新大盤資料」同步）。</p>
+  {% endif %}
 {% endblock %}
