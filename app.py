@@ -31,6 +31,7 @@ from stock_db import (
     list_trading_dates,
     list_watchlist,
     resolve_watchlist_code,
+    search_stocks,
     select_close_volume_for_dates,
     select_closes_for_dates,
     select_closes_for_last_n_trading_days,
@@ -1161,33 +1162,62 @@ def create_app() -> Flask:
             synced_flag=synced_flag,
         )
 
+    @app.get("/api/stocks/search")
+    def stocks_search_api():
+        """Return matching stock codes and names for autocomplete."""
+        q = (request.args.get("q") or "").strip()
+        if not q:
+            return jsonify({"items": []})
+        with db_session(db_path) as conn:
+            items = search_stocks(conn, q, limit=15)
+        return jsonify({"items": items})
+
     @app.get("/kline")
     def kline():
         """Render a stock's candlestick chart, moving averages, and trades."""
         asof = get_db_latest_date()
-        code = (request.args.get("code") or "").strip()
+        query = (request.args.get("code") or "").strip()
+        code = ""
         name = None
+        candidates: list[dict[str, str]] = []
         plot_json = None
         risk_metrics = None
         institution_rows = []
         margin_rows = []
         margin_summary = None
 
-        if code:
+        if query:
             with db_session(db_path) as conn:
-                bars = get_last_n_bars_for_code(conn, code, 61)
-                name = get_code_name(conn, code)
-                institution_rows = select_institution_trades_for_code(
-                    conn, code=code, days=10
+                resolved_code, resolved_name = resolve_watchlist_code(
+                    conn, query
                 )
-                margin_rows = select_stock_margin_for_code(
-                    conn, code=code, days=10
+                if resolved_code:
+                    code = resolved_code
+                    name = resolved_name
+                else:
+                    candidates = search_stocks(conn, query, limit=30)
+                    if len(candidates) == 1:
+                        code = candidates[0]["code"]
+                        name = candidates[0]["name"]
+                        candidates = []
+
+                bars = (
+                    get_last_n_bars_for_code(conn, code, 61) if code else []
                 )
-                margin_summary = _summarize_margin_rows(margin_rows)
+                if code and not name:
+                    name = get_code_name(conn, code)
+                if code:
+                    institution_rows = select_institution_trades_for_code(
+                        conn, code=code, days=10
+                    )
+                    margin_rows = select_stock_margin_for_code(
+                        conn, code=code, days=10
+                    )
+                    margin_summary = _summarize_margin_rows(margin_rows)
 
                 # Best-effort OTC (TPEX) backfill: only when we already know this
                 # code is TPEX and DB bars are insufficient.
-                if len(bars) < 61:
+                if code and len(bars) < 61:
                     row = conn.execute(
                         "SELECT market FROM bars WHERE code=? ORDER BY date DESC LIMIT 1",
                         (code,),
@@ -1225,7 +1255,8 @@ def create_app() -> Flask:
                             # we still render whatever data we have.
                             pass
 
-                risk_metrics = calculate_stock_risk(bars[-60:])
+                if bars:
+                    risk_metrics = calculate_stock_risk(bars[-60:])
 
             if bars:
                 import plotly.graph_objects as go
@@ -1267,7 +1298,7 @@ def create_app() -> Flask:
                     row_heights=[0.7, 0.3],
                 )
 
-                for direction, name in (
+                for direction, trace_name in (
                     (1, "上漲K棒"),
                     (-1, "下跌K棒"),
                     (0, "平盤K棒"),
@@ -1304,7 +1335,7 @@ def create_app() -> Flask:
                                 f"漲跌幅 {label}"
                                 for label in daily_change_labels
                             ],
-                            name=name,
+                            name=trace_name,
                             increasing_line_color=color,
                             increasing_fillcolor=color,
                             decreasing_line_color=color,
@@ -1358,8 +1389,10 @@ def create_app() -> Flask:
         return render_template(
             "kline.html",
             asof=asof,
+            query=query,
             code=code,
             name=name,
+            candidates=candidates,
             plot_json=plot_json,
             risk_metrics=risk_metrics,
             institution_rows=institution_rows,
@@ -1430,7 +1463,7 @@ def create_app() -> Flask:
                         vertical_spacing=0.06,
                         row_heights=[0.7, 0.3],
                     )
-                    for direction, name in (
+                    for direction, trace_name in (
                         (1, "上漲K棒"),
                         (-1, "下跌K棒"),
                         (0, "平盤K棒"),
@@ -1473,7 +1506,7 @@ def create_app() -> Flask:
                                     f"漲跌幅 {label}"
                                     for label in daily_change_labels
                                 ],
-                                name=name,
+                                name=trace_name,
                                 increasing_line_color=color,
                                 increasing_fillcolor=color,
                                 decreasing_line_color=color,

@@ -1174,17 +1174,27 @@ def select_market_cap_top(
 def resolve_watchlist_code(
     conn: sqlite3.Connection, query: str
 ) -> tuple[str | None, str | None]:
-    """Resolve a watchlist query by code or an unambiguous company name."""
+    """Resolve a stock query by exact code, exact name, or unambiguous match."""
     value = str(query or "").strip()
     if not value:
         return None, None
 
-    if value.isdigit():
+    # Support autocomplete selections like "2330 台積電"
+    first_token = value.split()[0]
+    row = conn.execute(
+        "SELECT code, name FROM bars WHERE code=? ORDER BY date DESC LIMIT 1",
+        (value,),
+    ).fetchone()
+    if row:
+        return str(row["code"]), str(row["name"])
+
+    if first_token != value:
         row = conn.execute(
             "SELECT code, name FROM bars WHERE code=? ORDER BY date DESC LIMIT 1",
-            (value,),
+            (first_token,),
         ).fetchone()
-        return (str(row["code"]), str(row["name"])) if row else (None, None)
+        if row:
+            return str(row["code"]), str(row["name"])
 
     row = conn.execute(
         "SELECT code, name FROM bars WHERE name=? ORDER BY date DESC LIMIT 1",
@@ -1194,12 +1204,75 @@ def resolve_watchlist_code(
         return str(row["code"]), str(row["name"])
 
     rows = conn.execute(
-        "SELECT code, name FROM bars WHERE name LIKE ? GROUP BY code ORDER BY date DESC LIMIT 2",
+        """
+        SELECT code, name
+        FROM (
+            SELECT code, name, MAX(date) AS max_date
+            FROM bars
+            WHERE name LIKE ?
+            GROUP BY code
+        )
+        ORDER BY max_date DESC, code ASC
+        LIMIT 2
+        """,
         (f"%{value}%",),
     ).fetchall()
     if len(rows) == 1:
         return str(rows[0]["code"]), str(rows[0]["name"])
     return None, None
+
+
+def search_stocks(
+    conn: sqlite3.Connection,
+    query: str,
+    *,
+    limit: int = 20,
+) -> list[dict[str, str]]:
+    """Search stored stocks by code or name, prioritizing exact and prefix matches."""
+    value = str(query or "").strip()
+    if not value:
+        return []
+
+    like_contains = f"%{value}%"
+    like_prefix = f"{value}%"
+    rows = conn.execute(
+        """
+        WITH latest_stocks AS (
+            SELECT b.code, b.name
+            FROM bars b
+            JOIN (
+                SELECT code, MAX(date) AS max_date
+                FROM bars
+                GROUP BY code
+            ) m ON m.code = b.code AND m.max_date = b.date
+        )
+        SELECT code, name
+        FROM latest_stocks
+        WHERE code LIKE ? OR name LIKE ?
+        ORDER BY
+            CASE
+                WHEN code = ? THEN 0
+                WHEN name = ? THEN 1
+                WHEN code LIKE ? THEN 2
+                WHEN name LIKE ? THEN 3
+                ELSE 4
+            END,
+            code ASC
+        LIMIT ?
+        """,
+        (
+            like_contains,
+            like_contains,
+            value,
+            value,
+            like_prefix,
+            like_prefix,
+            max(1, int(limit)),
+        ),
+    ).fetchall()
+    return [
+        {"code": str(row["code"]), "name": str(row["name"])} for row in rows
+    ]
 
 
 @contextlib.contextmanager

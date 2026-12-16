@@ -12,10 +12,37 @@
   <form class="row card" method="post" action="{{ url_for('watchlist') }}">
     <input type="hidden" name="action" value="add" />
     <label>新增股票代號或名稱：
-      <input name="code" placeholder="例如 2330 或 台積電" />
+      <input id="watchlist-search-input" name="code" placeholder="例如 2330 或 台積電" list="watchlist-stock-suggestions" autocomplete="off" />
+      <datalist id="watchlist-stock-suggestions"></datalist>
     </label>
     <button type="submit">新增</button>
   </form>
+  <script>
+    (function () {
+      const input = document.getElementById('watchlist-search-input');
+      const datalist = document.getElementById('watchlist-stock-suggestions');
+      if (!input || !datalist) return;
+      let timer = null;
+      input.addEventListener('input', () => {
+        clearTimeout(timer);
+        const q = input.value.trim();
+        if (!q) {
+          datalist.innerHTML = '';
+          return;
+        }
+        timer = setTimeout(async () => {
+          try {
+            const resp = await fetch(`{{ url_for('stocks_search_api') }}?q=${encodeURIComponent(q)}`);
+            if (!resp.ok) return;
+            const data = await resp.json();
+            datalist.innerHTML = (data.items || [])
+              .map(item => `<option value="${item.code} ${item.name}"></option>`)
+              .join('');
+          } catch (_) {}
+        }, 150);
+      });
+    })();
+  </script>
   {% if error %}<p class="negative">{{ error }}</p>{% endif %}
 
   {% for card in cards %}

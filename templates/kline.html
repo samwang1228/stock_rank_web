@@ -11,15 +11,52 @@
     <p class="muted">DB 目前沒有資料，請先按上方「更新DB」。</p>
   {% endif %}
   <form class="row card" method="get" action="{{ url_for('kline') }}">
-    <label>股票代號：
-      <input name="code" value="{{ code }}" placeholder="例如 2330" />
+    <label>股票代號／名稱：
+      <input id="stock-search-input" name="code" value="{{ query or code }}" placeholder="例如 2330 或 台積電" list="stock-suggestions" autocomplete="off" />
+      <datalist id="stock-suggestions"></datalist>
     </label>
     <button type="submit">查詢</button>
-    {% if name %}<span class="muted">{{ name }}</span>{% endif %}
+    {% if code and name %}<span class="muted">{{ code }} {{ name }}</span>{% endif %}
   </form>
+  <script>
+    (function () {
+      const input = document.getElementById('stock-search-input');
+      const datalist = document.getElementById('stock-suggestions');
+      if (!input || !datalist) return;
+      let timer = null;
+      input.addEventListener('input', () => {
+        clearTimeout(timer);
+        const q = input.value.trim();
+        if (!q) {
+          datalist.innerHTML = '';
+          return;
+        }
+        timer = setTimeout(async () => {
+          try {
+            const resp = await fetch(`{{ url_for('stocks_search_api') }}?q=${encodeURIComponent(q)}`);
+            if (!resp.ok) return;
+            const data = await resp.json();
+            datalist.innerHTML = (data.items || [])
+              .map(item => `<option value="${item.code} ${item.name}"></option>`)
+              .join('');
+          } catch (_) {}
+        }, 150);
+      });
+    })();
+  </script>
 
-  {% if code and not plot_json %}
-    <p class="muted">查無資料或代號無效（目前只保留近 60 個交易日）。</p>
+  {% if candidates %}
+    <div class="spacer"></div>
+    <div class="card">
+      <p class="muted">找到多筆符合「{{ query }}」的股票，請選擇：</p>
+      <div class="row">
+        {% for item in candidates %}
+          <a href="{{ url_for('kline', code=item.code) }}">{{ item.code }} {{ item.name }}</a>
+        {% endfor %}
+      </div>
+    </div>
+  {% elif query and not plot_json %}
+    <p class="muted">查無資料或代號／名稱無效（目前只保留近 60 個交易日）。</p>
   {% endif %}
 
   {% if plot_json %}
