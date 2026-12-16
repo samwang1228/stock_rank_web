@@ -205,6 +205,9 @@ def init_db(conn: sqlite3.Connection) -> None:
         "status='updated' WHERE EXISTS (SELECT 1 FROM inst_trades "
         "WHERE inst_trades.date=inst_fetch_meta.date AND inst_trades.market=inst_fetch_meta.market)"
     )
+    conn.execute(
+        "UPDATE margin_fetch_meta SET status='pending' WHERE count=0 AND status='updated'"
+    )
 
     columns = {
         str(row["name"])

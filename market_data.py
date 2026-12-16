@@ -15,6 +15,7 @@ from stock_db import upsert_market_overview, upsert_stock_margin
 from tw_market_data import (
     _load_or_fetch_json_any,
     fetch_twse_daily_bars,
+    fetch_twse_margin_payload,
     parse_twse_margin_trades,
 )
 
@@ -538,8 +539,8 @@ def sync_market_overview(
         if saved_count < recent_days:
             margin_payload = None
             try:
-                margin_payload = _fetch(
-                    cache_dir, "margin", TWSE_MARGIN_URL, current
+                margin_payload = fetch_twse_margin_payload(
+                    current, cache_dir=cache_dir, use_cache=True
                 )
                 row.update(_find_margin(margin_payload))
                 margin_trades = parse_twse_margin_trades(
@@ -564,8 +565,8 @@ def sync_market_overview(
 
             try:
                 if margin_payload is None:
-                    margin_payload = _fetch(
-                        cache_dir, "margin", TWSE_MARGIN_URL, current
+                    margin_payload = fetch_twse_margin_payload(
+                        current, cache_dir=cache_dir, use_cache=True
                     )
                 row.update(
                     _calculate_margin_maintenance(

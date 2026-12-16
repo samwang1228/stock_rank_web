@@ -959,6 +959,39 @@ def parse_twse_margin_trades(payload: object, d: dt.date) -> list[MarginTrade]:
     return []
 
 
+def fetch_twse_margin_payload(
+    d: dt.date,
+    *,
+    cache_dir: str,
+    use_cache: bool = True,
+) -> dict:
+    """Load or fetch TWSE MI_MARGN JSON, ignoring and never caching non-OK payloads."""
+    if d.weekday() >= 5:
+        return {}
+    os.makedirs(cache_dir, exist_ok=True)
+    path = os.path.join(cache_dir, f"market_margin_{d:%Y%m%d}.json")
+    if use_cache and os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if (
+                isinstance(cached, dict)
+                and str(cached.get("stat") or "").upper() == "OK"
+            ):
+                return cached
+        except Exception:
+            pass
+
+    payload = _fetch_json_any(_twse_margin_url(d))
+    if isinstance(payload, dict) and str(payload.get("stat") or "").upper() == "OK":
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, path)
+        return payload
+    return payload if isinstance(payload, dict) else {}
+
+
 def fetch_twse_margin_trades(
     d: dt.date,
     *,
@@ -969,11 +1002,8 @@ def fetch_twse_margin_trades(
     if d.weekday() >= 5:
         return []
     try:
-        payload = _load_or_fetch_json_any(
-            cache_dir,
-            f"market_margin_{d:%Y%m%d}",
-            _twse_margin_url(d),
-            use_cache=use_cache,
+        payload = fetch_twse_margin_payload(
+            d, cache_dir=cache_dir, use_cache=use_cache
         )
     except Exception:
         return []

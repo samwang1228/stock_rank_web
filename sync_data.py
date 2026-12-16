@@ -161,18 +161,12 @@ def sync_last_n_trading_days(
     def mark_margin_attempt(
         d: dt.date, *, market: str = "TWSE", count: int
     ) -> None:
-        """Persist margin fetch count and its completion status."""
-        now_local = dt.datetime.now()
+        """Persist margin fetch count; zero-count trading days stay pending for retry."""
         now_utc = dt.datetime.now(dt.timezone.utc).isoformat(
             timespec="seconds"
         )
         count_i = int(count)
-        if count_i > 0:
-            status = "updated"
-        elif d == end_date and now_local.time() < dt.time(21, 30):
-            status = "pending"
-        else:
-            status = "updated"
+        status = "updated" if count_i > 0 else "pending"
         with conn:
             conn.execute(
                 "INSERT INTO margin_fetch_meta(date, market, fetched_at, count, status) VALUES(?,?,?,?,?) "
