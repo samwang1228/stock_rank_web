@@ -7,7 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Iterable
 
-from tw_market_data import DailyBar, InstitutionTrade, MarginTrade
+from tw_market_data import DailyBar, InstitutionTrade, MarginTrade, TdccHolderRow
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -100,6 +100,22 @@ CREATE TABLE IF NOT EXISTS stock_margin (
 );
 
 CREATE INDEX IF NOT EXISTS idx_stock_margin_code_date ON stock_margin(code, date);
+
+CREATE TABLE IF NOT EXISTS tdcc_holders (
+    date TEXT NOT NULL,
+    code TEXT NOT NULL,
+    total_holders INTEGER NOT NULL,
+    total_shares INTEGER NOT NULL,
+    holders_400 INTEGER NOT NULL,
+    shares_400 INTEGER NOT NULL,
+    pct_400 REAL NOT NULL,
+    holders_1000 INTEGER NOT NULL,
+    shares_1000 INTEGER NOT NULL,
+    pct_1000 REAL NOT NULL,
+    PRIMARY KEY (date, code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tdcc_holders_code_date ON tdcc_holders(code, date);
 
 CREATE TABLE IF NOT EXISTS market_cap_meta (
     asof_date TEXT PRIMARY KEY,
@@ -607,6 +623,294 @@ def select_short_margin_ratio_candidates(
         for row in rows
     ]
     return out, latest
+
+
+def upsert_tdcc_holders(
+    conn: sqlite3.Connection,
+    d: dt.date,
+    rows: list[TdccHolderRow],
+    *,
+    keep_calendar_days: int = 61,
+) -> None:
+    """Upsert weekly TDCC holder summaries and prune rows older than 61 days."""
+    date_s = _date_to_str(d)
+    with conn:
+        if rows:
+            payload = [
+                (
+                    date_s,
+                    r.code,
+                    int(r.total_holders),
+                    int(r.total_shares),
+                    int(r.holders_400),
+                    int(r.shares_400),
+                    float(r.pct_400),
+                    int(r.holders_1000),
+                    int(r.shares_1000),
+                    float(r.pct_1000),
+                )
+                for r in rows
+            ]
+            conn.executemany(
+                "INSERT INTO tdcc_holders("
+                "date, code, total_holders, total_shares, "
+                "holders_400, shares_400, pct_400, "
+                "holders_1000, shares_1000, pct_1000"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(date, code) DO UPDATE SET "
+                "total_holders=excluded.total_holders, total_shares=excluded.total_shares, "
+                "holders_400=excluded.holders_400, shares_400=excluded.shares_400, pct_400=excluded.pct_400, "
+                "holders_1000=excluded.holders_1000, shares_1000=excluded.shares_1000, pct_1000=excluded.pct_1000",
+                payload,
+            )
+
+        if keep_calendar_days > 0:
+            latest_row = conn.execute(
+                "SELECT MAX(date) AS max_date FROM tdcc_holders"
+            ).fetchone()
+            if latest_row and latest_row["max_date"]:
+                latest_d = _str_to_date(str(latest_row["max_date"]))
+                cutoff = (
+                    latest_d - dt.timedelta(days=int(keep_calendar_days))
+                ).isoformat()
+                conn.execute(
+                    "DELETE FROM tdcc_holders WHERE date < ?", (cutoff,)
+                )
+
+
+def list_tdcc_dates(
+    conn: sqlite3.Connection, *, limit: int | None = None, desc: bool = True
+) -> list[dt.date]:
+    """Return distinct stored TDCC weekly dates."""
+    sql = "SELECT DISTINCT date FROM tdcc_holders ORDER BY date " + (
+        "DESC" if desc else "ASC"
+    )
+    if limit is not None:
+        sql += " LIMIT ?"
+        rows = conn.execute(sql, (int(limit),)).fetchall()
+    else:
+        rows = conn.execute(sql).fetchall()
+    return [_str_to_date(r["date"]) for r in rows]
+
+
+def latest_tdcc_date(conn: sqlite3.Connection) -> dt.date | None:
+    """Return the newest stored TDCC weekly date."""
+    dates = list_tdcc_dates(conn, limit=1, desc=True)
+    return dates[0] if dates else None
+
+
+def select_tdcc_for_code(
+    conn: sqlite3.Connection, *, code: str, limit: int = 12
+) -> list[dict[str, object]]:
+    """Return weekly TDCC rows for a stock (newest first) with week-over-week diffs."""
+    rows = conn.execute(
+        """
+        SELECT date, code, total_holders, total_shares,
+               holders_400, shares_400, pct_400,
+               holders_1000, shares_1000, pct_1000
+        FROM tdcc_holders
+        WHERE code = ?
+        ORDER BY date DESC
+        LIMIT ?
+        """,
+        (code, max(1, int(limit))),
+    ).fetchall()
+
+    out: list[dict[str, object]] = []
+    for idx, row in enumerate(rows):
+        prev = rows[idx + 1] if idx + 1 < len(rows) else None
+        out.append(
+            {
+                "date": str(row["date"]),
+                "code": str(row["code"]),
+                "total_holders": int(row["total_holders"]),
+                "total_shares": int(row["total_shares"]),
+                "holders_400": int(row["holders_400"]),
+                "shares_400": int(row["shares_400"]),
+                "pct_400": float(row["pct_400"]),
+                "holders_1000": int(row["holders_1000"]),
+                "shares_1000": int(row["shares_1000"]),
+                "pct_1000": float(row["pct_1000"]),
+                "pct_400_diff": (
+                    float(row["pct_400"]) - float(prev["pct_400"])
+                    if prev is not None
+                    else None
+                ),
+                "pct_1000_diff": (
+                    float(row["pct_1000"]) - float(prev["pct_1000"])
+                    if prev is not None
+                    else None
+                ),
+                "holders_400_diff": (
+                    int(row["holders_400"]) - int(prev["holders_400"])
+                    if prev is not None
+                    else None
+                ),
+                "holders_1000_diff": (
+                    int(row["holders_1000"]) - int(prev["holders_1000"])
+                    if prev is not None
+                    else None
+                ),
+                "total_holders_diff": (
+                    int(row["total_holders"]) - int(prev["total_holders"])
+                    if prev is not None
+                    else None
+                ),
+            }
+        )
+    return out
+
+
+def select_tdcc_change_rank(
+    conn: sqlite3.Connection,
+    *,
+    tier: str = "400",
+    weeks: int = 1,
+    direction: str = "increase",
+    min_diff: float | None = None,
+    limit: int = 200,
+) -> tuple[list[dict[str, object]], dt.date | None, dt.date | None]:
+    """Rank stocks by large-holder percentage change over N TDCC weekly snapshots.
+
+    When only one TDCC snapshot exists and no min_diff filter is requested,
+    returns the latest snapshot ordered by large-holder percentage so the page
+    remains informative on first sync.
+    """
+    tier_norm = "1000" if str(tier).strip() == "1000" else "400"
+    pct_col = "pct_1000" if tier_norm == "1000" else "pct_400"
+    holders_col = "holders_1000" if tier_norm == "1000" else "holders_400"
+    direction_norm = (
+        "decrease"
+        if str(direction or "").strip().lower() == "decrease"
+        else "increase"
+    )
+    weeks_i = max(1, int(weeks))
+
+    dates = list_tdcc_dates(conn, desc=True)
+    if not dates:
+        return [], None, None
+
+    has_bars = (
+        conn.execute("SELECT 1 FROM bars LIMIT 1").fetchone() is not None
+    )
+    name_join = "JOIN latest_names ln" if has_bars else "LEFT JOIN latest_names ln"
+
+    latest_d = dates[0]
+    if len(dates) <= weeks_i:
+        if min_diff is not None:
+            return [], latest_d, None
+        # Single-week fallback for /tdcc display
+        rows = conn.execute(
+            f"""
+            WITH latest_names AS (
+                SELECT b.code, b.name
+                FROM bars b
+                JOIN (
+                    SELECT code, MAX(date) AS max_date FROM bars GROUP BY code
+                ) m ON m.code = b.code AND m.max_date = b.date
+            )
+            SELECT t.code,
+                   COALESCE(ln.name, '') AS name,
+                   t.{pct_col} AS latest_pct,
+                   t.{holders_col} AS latest_holders,
+                   t.total_holders AS total_holders
+            FROM tdcc_holders t
+            {name_join} ON ln.code = t.code
+            WHERE t.date = ?
+            ORDER BY t.{pct_col} DESC, t.code ASC
+            LIMIT ?
+            """,
+            (latest_d.isoformat(), max(1, int(limit))),
+        ).fetchall()
+        out = [
+            {
+                "code": str(r["code"]),
+                "name": str(r["name"]),
+                "latest_pct": float(r["latest_pct"]),
+                "prev_pct": None,
+                "pct_diff": None,
+                "latest_holders": int(r["latest_holders"]),
+                "holders_diff": None,
+                "total_holders": int(r["total_holders"]),
+                "total_holders_diff": None,
+            }
+            for r in rows
+        ]
+        return out, latest_d, None
+
+    prev_d = dates[weeks_i]
+    if direction_norm == "decrease":
+        where_cmp = "(cur.pct - prev.pct) < 0"
+        order_dir = "ASC"
+        extra_params: tuple[object, ...] = ()
+    else:
+        if min_diff is not None:
+            where_cmp = "(cur.pct - prev.pct) >= ?"
+            extra_params = (float(min_diff),)
+        else:
+            where_cmp = "(cur.pct - prev.pct) > 0"
+            extra_params = ()
+        order_dir = "DESC"
+
+    rows = conn.execute(
+        f"""
+        WITH latest_names AS (
+            SELECT b.code, b.name
+            FROM bars b
+            JOIN (
+                SELECT code, MAX(date) AS max_date FROM bars GROUP BY code
+            ) m ON m.code = b.code AND m.max_date = b.date
+        ),
+        cur AS (
+            SELECT code,
+                   {pct_col} AS pct,
+                   {holders_col} AS holders,
+                   total_holders
+            FROM tdcc_holders
+            WHERE date = ?
+        ),
+        prev AS (
+            SELECT code,
+                   {pct_col} AS pct,
+                   {holders_col} AS holders,
+                   total_holders
+            FROM tdcc_holders
+            WHERE date = ?
+        )
+        SELECT cur.code,
+               COALESCE(ln.name, '') AS name,
+               cur.pct AS latest_pct,
+               prev.pct AS prev_pct,
+               (cur.pct - prev.pct) AS pct_diff,
+               cur.holders AS latest_holders,
+               (cur.holders - prev.holders) AS holders_diff,
+               cur.total_holders AS total_holders,
+               (cur.total_holders - prev.total_holders) AS total_holders_diff
+        FROM cur
+        JOIN prev ON prev.code = cur.code
+        {name_join} ON ln.code = cur.code
+        WHERE {where_cmp}
+        ORDER BY pct_diff {order_dir}, cur.code ASC
+        LIMIT ?
+        """,
+        (latest_d.isoformat(), prev_d.isoformat(), *extra_params, max(1, int(limit))),
+    ).fetchall()
+
+    out = [
+        {
+            "code": str(r["code"]),
+            "name": str(r["name"]),
+            "latest_pct": float(r["latest_pct"]),
+            "prev_pct": float(r["prev_pct"]),
+            "pct_diff": float(r["pct_diff"]),
+            "latest_holders": int(r["latest_holders"]),
+            "holders_diff": int(r["holders_diff"]),
+            "total_holders": int(r["total_holders"]),
+            "total_holders_diff": int(r["total_holders_diff"]),
+        }
+        for r in rows
+    ]
+    return out, latest_d, prev_d
 
 
 def has_day(conn: sqlite3.Connection, d: dt.date) -> bool:

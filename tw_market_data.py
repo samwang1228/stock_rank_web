@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
 import json
 import os
 import random
@@ -105,6 +107,22 @@ class MarginTrade:
     securities_change: int
     securities_limit: int
     offset: int
+
+
+@dataclass(frozen=True)
+class TdccHolderRow:
+    """Represent one stock's weekly TDCC shareholding dispersion summary."""
+
+    date: dt.date
+    code: str
+    total_holders: int
+    total_shares: int
+    holders_400: int
+    shares_400: int
+    pct_400: float
+    holders_1000: int
+    shares_1000: int
+    pct_1000: float
 
 
 def _to_roc_date(d: dt.date) -> str:
@@ -1089,6 +1107,175 @@ def fetch_twse_margin_trades(
     except Exception:
         return []
     return parse_twse_margin_trades(payload, d)
+
+
+TDCC_OD_URL = "https://smart.tdcc.com.tw/opendata/getOD.ashx?id=1-5"
+
+
+def parse_tdcc_holders_csv(
+    csv_text: str,
+) -> tuple[dt.date | None, list[TdccHolderRow]]:
+    """Parse TDCC open-data shareholding dispersion CSV into per-stock rows.
+
+    Level 12-15 = >= 400 lots (> 400,000 shares); level 15 = >= 1,000 lots;
+    level 17 = total row per stock.
+    """
+    text = (csv_text or "").lstrip("\ufeff").strip()
+    if not text:
+        return None, []
+
+    reader = csv.reader(io.StringIO(text))
+    header = next(reader, None)
+    if not header:
+        return None, []
+    fields = [str(col).strip() for col in header]
+
+    def _find_col(candidates: tuple[str, ...], fallback: int) -> int:
+        for idx, name in enumerate(fields):
+            if any(cand in name for cand in candidates):
+                return idx
+        return fallback
+
+    date_idx = _find_col(("資料日期", "日期"), 0)
+    code_idx = _find_col(("證券代號", "代號"), 1)
+    level_idx = _find_col(("持股分級", "分級"), 2)
+    holders_idx = _find_col(("人數",), 3)
+    shares_idx = _find_col(("股數",), 4)
+    pct_idx = _find_col(("比例",), 5)
+    min_cols = max(date_idx, code_idx, level_idx, holders_idx, shares_idx, pct_idx) + 1
+
+    agg: dict[str, dict[str, float | int]] = {}
+    data_date: dt.date | None = None
+
+    for raw in reader:
+        if len(raw) < min_cols:
+            continue
+        date_raw = str(raw[date_idx]).strip()
+        if data_date is None and len(date_raw) == 8 and date_raw.isdigit():
+            try:
+                data_date = dt.date(
+                    int(date_raw[:4]), int(date_raw[4:6]), int(date_raw[6:8])
+                )
+            except ValueError:
+                pass
+
+        code = str(raw[code_idx]).strip()
+        level = _parse_int(raw[level_idx])
+        holders = _parse_int(raw[holders_idx])
+        shares = _parse_int(raw[shares_idx])
+        pct = _parse_price(raw[pct_idx])
+        if not code or level is None:
+            continue
+        holders_i = int(holders or 0)
+        shares_i = int(shares or 0)
+        pct_f = float(pct or 0.0)
+
+        entry = agg.setdefault(
+            code,
+            {
+                "total_holders": 0,
+                "total_shares": 0,
+                "sum_holders": 0,
+                "sum_shares": 0,
+                "holders_400": 0,
+                "shares_400": 0,
+                "pct_400_sum": 0.0,
+                "holders_1000": 0,
+                "shares_1000": 0,
+                "pct_1000_sum": 0.0,
+            },
+        )
+        if level == 17:
+            entry["total_holders"] = holders_i
+            entry["total_shares"] = shares_i
+        elif 1 <= level <= 15:
+            entry["sum_holders"] = int(entry["sum_holders"]) + holders_i
+            entry["sum_shares"] = int(entry["sum_shares"]) + shares_i
+            if level in (12, 13, 14, 15):
+                entry["holders_400"] = int(entry["holders_400"]) + holders_i
+                entry["shares_400"] = int(entry["shares_400"]) + shares_i
+                entry["pct_400_sum"] = float(entry["pct_400_sum"]) + pct_f
+            if level == 15:
+                entry["holders_1000"] = int(entry["holders_1000"]) + holders_i
+                entry["shares_1000"] = int(entry["shares_1000"]) + shares_i
+                entry["pct_1000_sum"] = float(entry["pct_1000_sum"]) + pct_f
+
+    if data_date is None:
+        return None, []
+
+    out: list[TdccHolderRow] = []
+    for code, entry in sorted(agg.items()):
+        total_holders = int(entry["total_holders"]) or int(entry["sum_holders"])
+        total_shares = int(entry["total_shares"]) or int(entry["sum_shares"])
+        shares_400 = int(entry["shares_400"])
+        shares_1000 = int(entry["shares_1000"])
+        pct_400 = (
+            (shares_400 / total_shares) * 100.0
+            if total_shares > 0
+            else float(entry["pct_400_sum"])
+        )
+        pct_1000 = (
+            (shares_1000 / total_shares) * 100.0
+            if total_shares > 0
+            else float(entry["pct_1000_sum"])
+        )
+        out.append(
+            TdccHolderRow(
+                date=data_date,
+                code=code,
+                total_holders=total_holders,
+                total_shares=total_shares,
+                holders_400=int(entry["holders_400"]),
+                shares_400=shares_400,
+                pct_400=pct_400,
+                holders_1000=int(entry["holders_1000"]),
+                shares_1000=shares_1000,
+                pct_1000=pct_1000,
+            )
+        )
+    return data_date, out
+
+
+def fetch_tdcc_holders(
+    *,
+    timeout: int = 45,
+    retries: int = 3,
+    user_agent: str = DEFAULT_USER_AGENT,
+) -> tuple[dt.date | None, list[TdccHolderRow]]:
+    """Fetch the latest weekly TDCC shareholding dispersion CSV."""
+    last_err: Exception | None = None
+    context = _ssl_context()
+    insecure_allowed = os.environ.get("STOCK_SCREENER_INSECURE") == "1"
+
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(
+                TDCC_OD_URL, headers={"User-Agent": user_agent}
+            )
+            with urllib.request.urlopen(
+                req, timeout=timeout, context=context
+            ) as resp:
+                raw = resp.read()
+            text = raw.decode("utf-8-sig", errors="replace")
+            return parse_tdcc_holders_csv(text)
+        except ssl.SSLCertVerificationError as e:
+            last_err = e
+            if insecure_allowed:
+                context = ssl._create_unverified_context()  # noqa: S501
+                continue
+            break
+        except (urllib.error.URLError, urllib.error.HTTPError, OSError) as e:
+            last_err = e
+            if attempt == retries - 1:
+                break
+            time.sleep(1.2 * (2**attempt))
+
+    if isinstance(last_err, ssl.SSLCertVerificationError):
+        raise RuntimeError(
+            "HTTPS 憑證驗證失敗。建議使用 conda/venv 的 Python 執行；"
+            "或在你了解風險下暫時設定 STOCK_SCREENER_INSECURE=1"
+        )
+    raise RuntimeError(f"抓取集保股權分散表失敗: {last_err}")
 
 
 def iter_calendar_days_back(end_date: dt.date) -> Iterable[dt.date]:

@@ -66,6 +66,19 @@
       <label>券資比 >=：<input type="number" step="0.1" min="0" name="min_short_ratio" value="{{ min_short_ratio if min_short_ratio is not none else '' }}" placeholder="例如 10" />%</label>
     </div>
     <div class="row" style="margin-top: 10px;">
+      <strong>集保大戶持股（週資料）</strong>
+      <label>
+        級距：
+        <select name="tdcc_tier" style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
+          <option value="" {% if not tdcc_tier %}selected{% endif %}>(不採用)</option>
+          <option value="400" {% if tdcc_tier == '400' %}selected{% endif %}>400張以上增加</option>
+          <option value="1000" {% if tdcc_tier == '1000' %}selected{% endif %}>1000張以上增加</option>
+        </select>
+      </label>
+      <label>近 W 週：<input type="number" name="tdcc_weeks" value="{{ tdcc_weeks or '' }}" placeholder="預設 1" /></label>
+      <label>最小增加幅度：<input type="number" step="0.1" min="0" name="tdcc_min_diff" value="{{ tdcc_min_diff if tdcc_min_diff is not none else '' }}" placeholder="例如 0.5" />%</label>
+    </div>
+    <div class="row" style="margin-top: 10px;">
       <strong>市值</strong>
       <label>前L：<input type="number" name="cap_topl" value="{{ cap_topl or '' }}" placeholder="例如 200" /></label>
       <span class="muted">（需要先按上方「更新市值」建立快照）</span>
@@ -112,6 +125,8 @@
           {% if used.margin_change or used.short_ratio %}<th class="num">融資餘額(張)</th>{% endif %}
           {% if used.margin_change or used.short_ratio %}<th class="num">融券餘額(張)</th>{% endif %}
           {% if used.margin_change or used.short_ratio %}<th class="num">券資比(%)</th>{% endif %}
+          {% if used.tdcc %}<th class="num">{{ tdcc_tier }}張大戶(%)</th>{% endif %}
+          {% if used.tdcc %}<th class="num">近{{ tdcc_weeks or 1 }}週變化(%)</th>{% endif %}
           {% if used.cap %}<th class="num">市值(元)</th>{% endif %}
         </tr>
       </thead>
@@ -130,11 +145,13 @@
             {% if used.margin_change or used.short_ratio %}<td class="num">{% if r.financing_balance is not none %}{{ '{:,}'.format(r.financing_balance) }}{% else %}-{% endif %}</td>{% endif %}
             {% if used.margin_change or used.short_ratio %}<td class="num">{% if r.securities_balance is not none %}{{ '{:,}'.format(r.securities_balance) }}{% else %}-{% endif %}</td>{% endif %}
             {% if used.margin_change or used.short_ratio %}<td class="num">{% if r.short_margin_ratio is not none %}{{ '%.2f'|format(r.short_margin_ratio) }}%{% else %}-{% endif %}</td>{% endif %}
+            {% if used.tdcc %}<td class="num">{% if r.tdcc_latest_pct is not none %}{{ '%.2f'|format(r.tdcc_latest_pct) }}%{% else %}-{% endif %}</td>{% endif %}
+            {% if used.tdcc %}<td class="num {% if r.tdcc_pct_diff is not none and r.tdcc_pct_diff > 0 %}positive{% elif r.tdcc_pct_diff is not none and r.tdcc_pct_diff < 0 %}negative{% endif %}">{% if r.tdcc_pct_diff is not none %}{{ '%+.2f'|format(r.tdcc_pct_diff) }}%{% else %}-{% endif %}</td>{% endif %}
             {% if used.cap %}<td class="num">{% if r.mcap is not none %}{{ '{:,}'.format(r.mcap) }}{% else %}-{% endif %}</td>{% endif %}
           </tr>
         {% endfor %}
         {% if rows|length == 0 %}
-          {% set cols = 2 + (1 if used.returns else 0) + (1 if used.turn else 0) + (2 if used.vol else 0) + (1 if used.inst else 0) + (1 if used.inst_consecutive else 0) + (1 if used.margin_change else 0) + (3 if (used.margin_change or used.short_ratio) else 0) + (1 if used.cap else 0) %}
+          {% set cols = 2 + (1 if used.returns else 0) + (1 if used.turn else 0) + (2 if used.vol else 0) + (1 if used.inst else 0) + (1 if used.inst_consecutive else 0) + (1 if used.margin_change else 0) + (3 if (used.margin_change or used.short_ratio) else 0) + (2 if used.tdcc else 0) + (1 if used.cap else 0) %}
           <tr>
             <td colspan="{{ cols }}" class="muted">（沒有結果）</td>
           </tr>

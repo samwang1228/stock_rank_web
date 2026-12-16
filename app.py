@@ -28,6 +28,7 @@ from stock_db import (
     latest_market_cap_date,
     latest_market_overview_date,
     latest_trading_date,
+    list_tdcc_dates,
     list_trading_dates,
     list_watchlist,
     resolve_watchlist_code,
@@ -44,11 +45,14 @@ from stock_db import (
     select_market_overview,
     select_short_margin_ratio_candidates,
     select_stock_margin_for_code,
+    select_tdcc_change_rank,
+    select_tdcc_for_code,
     upsert_bars_partial,
     upsert_market_caps,
+    upsert_tdcc_holders,
 )
 from sync_data import sync_last_n_trading_days
-from tw_market_data import fetch_twse_company_share_info
+from tw_market_data import fetch_tdcc_holders, fetch_twse_company_share_info
 
 BASE_DIR = os.path.dirname(__file__)
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "data", "stock.db")
@@ -1027,6 +1031,68 @@ def create_app() -> Flask:
 
         return redirect(url_for("market_cap", updated="1"))
 
+    @app.post("/tdcc/update")
+    def update_tdcc():
+        """Fetch the latest weekly TDCC shareholding dispersion snapshot."""
+        try:
+            data_date, rows = fetch_tdcc_holders()
+            if data_date is None or not rows:
+                return redirect(
+                    url_for("tdcc", error="集保中心目前回傳空資料，請稍後再試。")
+                )
+            with db_session(db_path) as conn:
+                upsert_tdcc_holders(
+                    conn, data_date, rows, keep_calendar_days=61
+                )
+        except Exception as exc:  # noqa: BLE001
+            return redirect(url_for("tdcc", error=str(exc)))
+        return redirect(url_for("tdcc", updated="1"))
+
+    @app.get("/tdcc")
+    def tdcc():
+        """Render the weekly TDCC large-holder percentage change ranking."""
+        tier = (request.args.get("tier") or "400").strip()
+        if tier not in {"400", "1000"}:
+            tier = "400"
+        week_options = [1, 2, 4, 8]
+        try:
+            weeks = int(request.args.get("weeks", "1"))
+        except ValueError:
+            weeks = 1
+        if weeks not in week_options:
+            weeks = 1
+        direction = (request.args.get("dir") or "increase").strip().lower()
+        if direction not in {"increase", "decrease"}:
+            direction = "increase"
+        limit = int(request.args.get("limit", "200"))
+        if limit <= 0:
+            limit = 200
+
+        with db_session(db_path) as conn:
+            available_dates = list_tdcc_dates(conn, desc=True)
+            rows, latest_date, prev_date = select_tdcc_change_rank(
+                conn,
+                tier=tier,
+                weeks=weeks,
+                direction=direction,
+                limit=limit,
+            )
+
+        return render_template(
+            "tdcc.html",
+            title="大戶持股變化排行",
+            tier=tier,
+            weeks=weeks,
+            week_options=week_options,
+            direction=direction,
+            rows=rows,
+            latest_date=latest_date,
+            prev_date=prev_date,
+            available_dates=available_dates,
+            updated=request.args.get("updated"),
+            error=request.args.get("error"),
+        )
+
     @app.get("/market-cap")
     def market_cap():
         """Render the latest market-cap snapshot and stock ranking."""
@@ -1185,6 +1251,7 @@ def create_app() -> Flask:
         institution_rows = []
         margin_rows = []
         margin_summary = None
+        tdcc_rows = []
 
         if query:
             with db_session(db_path) as conn:
@@ -1214,6 +1281,7 @@ def create_app() -> Flask:
                         conn, code=code, days=10
                     )
                     margin_summary = _summarize_margin_rows(margin_rows)
+                    tdcc_rows = select_tdcc_for_code(conn, code=code, limit=10)
 
                 # Best-effort OTC (TPEX) backfill: only when we already know this
                 # code is TPEX and DB bars are insufficient.
@@ -1398,6 +1466,7 @@ def create_app() -> Flask:
             institution_rows=institution_rows,
             margin_rows=margin_rows,
             margin_summary=margin_summary,
+            tdcc_rows=tdcc_rows,
         )
 
     @app.route("/watchlist", methods=["GET", "POST"])
@@ -2042,6 +2111,11 @@ def create_app() -> Flask:
         margin_days = to_int(request.args.get("margin_days"))
         margin_dir = (request.args.get("margin_dir") or "").strip().lower()
         min_short_ratio = to_nonneg_float(request.args.get("min_short_ratio"))
+        tdcc_tier = (request.args.get("tdcc_tier") or "").strip()
+        if tdcc_tier not in {"400", "1000"}:
+            tdcc_tier = ""
+        tdcc_weeks = to_int(request.args.get("tdcc_weeks"))
+        tdcc_min_diff = to_nonneg_float(request.args.get("tdcc_min_diff"))
         market_regime = (
             (request.args.get("market_regime") or "").strip().lower()
         )
@@ -2089,6 +2163,7 @@ def create_app() -> Flask:
             "cap": bool(cap_topl),
             "margin_change": bool(margin_days and margin_dir),
             "short_ratio": bool(min_short_ratio is not None),
+            "tdcc": bool(tdcc_tier),
             "market_regime": bool(market_regime),
         }
 
@@ -2118,6 +2193,9 @@ def create_app() -> Flask:
                 margin_dir=margin_dir,
                 margin_dir_options=margin_dir_options,
                 min_short_ratio=min_short_ratio,
+                tdcc_tier=tdcc_tier,
+                tdcc_weeks=tdcc_weeks,
+                tdcc_min_diff=tdcc_min_diff,
                 inst_options=inst_options,
                 market_context=market_context,
                 market_regime=market_regime,
@@ -2127,7 +2205,7 @@ def create_app() -> Flask:
                 note=(
                     "大盤狀態需搭配至少一個個股條件。"
                     if used["market_regime"]
-                    else "請至少選一個條件（漲幅 / 成交值 / 量能提升 / 法人買超 / 融資融券 / 市值）。"
+                    else "請至少選一個條件（漲幅 / 成交值 / 量能提升 / 法人買超 / 融資融券 / 集保大戶 / 市值）。"
                 ),
             )
 
@@ -2317,6 +2395,39 @@ def create_app() -> Flask:
                             float(r["short_margin_ratio"])
                         )
 
+            # 9) 集保大戶持股增加（400張 / 1000張以上）
+            tdcc_data_missing = False
+            if used["tdcc"] and tdcc_tier:
+                eff_weeks = tdcc_weeks or 1
+                tdcc_cand, tdcc_latest_d, tdcc_prev_d = select_tdcc_change_rank(
+                    conn,
+                    tier=tdcc_tier,
+                    weeks=eff_weeks,
+                    direction="increase",
+                    min_diff=tdcc_min_diff,
+                    limit=5000,
+                )
+                if tdcc_latest_d is None or tdcc_prev_d is None:
+                    tdcc_data_missing = True
+                    hard_fail = True
+                else:
+                    codes = {str(r["code"]) for r in tdcc_cand}
+                    code_set = (
+                        codes if code_set is None else (code_set & codes)
+                    )
+                    for r in tdcc_cand:
+                        code = str(r["code"])
+                        if r.get("name"):
+                            metrics.setdefault(code, {})["name"] = str(
+                                r["name"]
+                            )
+                        metrics.setdefault(code, {})["tdcc_latest_pct"] = float(
+                            r["latest_pct"]
+                        )
+                        metrics.setdefault(code, {})["tdcc_pct_diff"] = float(
+                            r["pct_diff"]
+                        )
+
             if (
                 used["market_regime"]
                 and market_context["regime"] != market_regime
@@ -2401,6 +2512,12 @@ def create_app() -> Flask:
                 or "你有設定融資／融券條件，但 DB 資券資料不足；請先按上方『更新DB』或大盤頁『更新大盤資料』補齊。"
             )
 
+        if used["tdcc"] and not results and tdcc_data_missing:
+            note = (
+                note
+                or "你有設定集保大戶持股條件，但目前集保週資料不足以比較；請累積至少 2 週以上（按上方『更新集保』）。"
+            )
+
         return render_template(
             "strategy.html",
             asof=asof,
@@ -2421,6 +2538,9 @@ def create_app() -> Flask:
             margin_dir=margin_dir,
             margin_dir_options=margin_dir_options,
             min_short_ratio=min_short_ratio,
+            tdcc_tier=tdcc_tier,
+            tdcc_weeks=tdcc_weeks,
+            tdcc_min_diff=tdcc_min_diff,
             inst_options=inst_options,
             market_context=market_context,
             market_regime=market_regime,

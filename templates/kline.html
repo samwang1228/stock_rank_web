@@ -166,4 +166,50 @@
   {% elif code %}
     <p class="muted">查無這檔股票的上市融資／融券資料（請按「更新DB」或「更新大盤資料」同步）。</p>
   {% endif %}
+
+  {% if code and tdcc_rows %}
+    <div class="spacer"></div>
+    <div class="card">
+      <h3>集保大戶持股比例變化（近 61 天週資料）</h3>
+      <div class="table-card">
+        <table>
+          <thead>
+            <tr>
+              <th>資料日期</th>
+              <th class="num">400張以上(%)</th>
+              <th class="num">400張週變化</th>
+              <th class="num">1000張以上(%)</th>
+              <th class="num">1000張週變化</th>
+              <th class="num">總股東人數</th>
+              <th class="num">股東週變化</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in tdcc_rows %}
+              <tr>
+                <td>{{ row['date'] }}</td>
+                <td class="num">{{ '%.2f'|format(row['pct_400']) }}%</td>
+                <td class="num {% if row['pct_400_diff'] is not none and row['pct_400_diff'] > 0 %}positive{% elif row['pct_400_diff'] is not none and row['pct_400_diff'] < 0 %}negative{% endif %}">
+                  {% if row['pct_400_diff'] is not none %}{{ '%+.2f'|format(row['pct_400_diff']) }}%{% else %}-{% endif %}
+                </td>
+                <td class="num">{{ '%.2f'|format(row['pct_1000']) }}%</td>
+                <td class="num {% if row['pct_1000_diff'] is not none and row['pct_1000_diff'] > 0 %}positive{% elif row['pct_1000_diff'] is not none and row['pct_1000_diff'] < 0 %}negative{% endif %}">
+                  {% if row['pct_1000_diff'] is not none %}{{ '%+.2f'|format(row['pct_1000_diff']) }}%{% else %}-{% endif %}
+                </td>
+                <td class="num">{{ '{:,}'.format(row['total_holders']) }}</td>
+                <td class="num {% if row['total_holders_diff'] is not none and row['total_holders_diff'] > 0 %}positive{% elif row['total_holders_diff'] is not none and row['total_holders_diff'] < 0 %}negative{% endif %}">
+                  {% if row['total_holders_diff'] is not none %}{{ '{:+,}'.format(row['total_holders_diff']) }}{% else %}-{% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="muted">
+        公式：400張以上(%) ＝ 持股分級 12～15 股數 ÷ 總集保股數 × 100%；1000張以上(%) ＝ 分級 15 股數 ÷ 總集保股數 × 100%；週變化 ＝ 當週比例(%) − 上週比例(%)（百分點）。
+      </p>
+    </div>
+  {% elif code %}
+    <p class="muted">查無這檔股票的集保大戶資料（請按上方「更新集保」同步最新一週資料）。</p>
+  {% endif %}
 {% endblock %}

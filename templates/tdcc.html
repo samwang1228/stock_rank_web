@@ -1,0 +1,110 @@
+{% extends 'base.html' %}
+{% block content %}
+  <h2>大戶持股變化排行（集保股權分散）</h2>
+
+  {% if updated %}
+    <p class="positive">已更新集保股權分散資料（保留近 61 天）。</p>
+  {% endif %}
+  {% if error %}
+    <p class="negative">更新集保資料失敗：{{ error }}</p>
+  {% endif %}
+
+  {% if latest_date %}
+    <p class="muted">
+      最新週資料：{{ latest_date.strftime('%Y-%m-%d') }}
+      {% if prev_date %}
+        （對比 {{ prev_date.strftime('%Y-%m-%d') }}，共累積 {{ available_dates|length }} 週；自動保留近 61 天）
+      {% else %}
+        （目前累積 {{ available_dates|length }} 週資料；集保 Open Data 每次提供最新一週，累積 2 週以上後將自動顯示週增減排名，目前先依大戶持股比例排序）
+      {% endif %}
+    </p>
+  {% else %}
+    <p class="muted">DB 目前沒有集保資料，請先按上方「更新集保」抓取最新一週資料（每週五收盤後／週六由集保中心更新）。</p>
+  {% endif %}
+
+  <form class="row card" method="get" action="{{ url_for('tdcc') }}">
+    <label>
+      大戶級距：
+      <select name="tier" style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
+        <option value="400" {% if tier == '400' %}selected{% endif %}>400張以上</option>
+        <option value="1000" {% if tier == '1000' %}selected{% endif %}>1000張以上</option>
+      </select>
+    </label>
+    <label>
+      比較區間：
+      <select name="weeks" style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
+        {% for w in week_options %}
+          <option value="{{ w }}" {% if weeks == w %}selected{% endif %}>近 {{ w }} 週</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
+      排序方向：
+      <select name="dir" style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
+        <option value="increase" {% if direction == 'increase' %}selected{% endif %}>持股增加排行</option>
+        <option value="decrease" {% if direction == 'decrease' %}selected{% endif %}>持股減少排行</option>
+      </select>
+    </label>
+    <button type="submit">查詢</button>
+  </form>
+
+  <div class="spacer"></div>
+
+  <div class="card">
+    <strong>欄位與公式說明</strong>
+    <ul class="muted" style="margin: 6px 0 0 18px; padding: 0;">
+      <li><strong>400張以上(%)</strong> ＝（持股分級 12～15，即持股超過 400,000 股之合計股數 ÷ 該股總集保股數）× 100%</li>
+      <li><strong>1000張以上(%)</strong> ＝（持股分級 15，即持股超過 1,000,000 股之合計股數 ÷ 該股總集保股數）× 100%</li>
+      <li><strong>比例變化(百分點)</strong> ＝ 最新週大戶持股比例(%) − 比較基準週大戶持股比例(%)（正數代表籌碼向大戶集中）</li>
+      <li><strong>大戶人數變化 ／ 股東人數變化</strong> ＝ 最新週人數 − 比較基準週人數（常見偏多組合：大戶比例增加且總股東人數減少）</li>
+    </ul>
+  </div>
+
+  <div class="spacer"></div>
+
+  <div class="card table-card">
+    <table>
+      <thead>
+        <tr>
+          <th class="num">#</th>
+          <th>代號</th>
+          <th>名稱</th>
+          <th class="num">{{ tier }}張以上(%)</th>
+          <th class="num">前次(%)</th>
+          <th class="num">比例變化(百分點)</th>
+          <th class="num">大戶人數</th>
+          <th class="num">大戶人數變化</th>
+          <th class="num">總股東人數</th>
+          <th class="num">股東人數變化</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+          <tr>
+            <td class="num">{{ loop.index }}</td>
+            <td><a href="{{ url_for('kline', code=r.code) }}">{{ r.code }}</a></td>
+            <td>{{ r.name }}</td>
+            <td class="num">{{ '%.2f'|format(r.latest_pct) }}%</td>
+            <td class="num">{% if r.prev_pct is not none %}{{ '%.2f'|format(r.prev_pct) }}%{% else %}-{% endif %}</td>
+            <td class="num {% if r.pct_diff is not none and r.pct_diff > 0 %}positive{% elif r.pct_diff is not none and r.pct_diff < 0 %}negative{% endif %}">
+              {% if r.pct_diff is not none %}{{ '%+.2f'|format(r.pct_diff) }}%{% else %}-{% endif %}
+            </td>
+            <td class="num">{{ '{:,}'.format(r.latest_holders) }}</td>
+            <td class="num {% if r.holders_diff is not none and r.holders_diff > 0 %}positive{% elif r.holders_diff is not none and r.holders_diff < 0 %}negative{% endif %}">
+              {% if r.holders_diff is not none %}{{ '{:+,}'.format(r.holders_diff) }}{% else %}-{% endif %}
+            </td>
+            <td class="num">{{ '{:,}'.format(r.total_holders) }}</td>
+            <td class="num {% if r.total_holders_diff is not none and r.total_holders_diff > 0 %}positive{% elif r.total_holders_diff is not none and r.total_holders_diff < 0 %}negative{% endif %}">
+              {% if r.total_holders_diff is not none %}{{ '{:+,}'.format(r.total_holders_diff) }}{% else %}-{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        {% if rows|length == 0 %}
+          <tr>
+            <td colspan="10" class="muted">（沒有資料，請先按上方「更新集保」）</td>
+          </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+{% endblock %}

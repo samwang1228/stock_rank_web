@@ -57,6 +57,9 @@
       table { border-collapse: collapse; width: 100%; background: #fff; }
       th, td { border: 1px solid #ddd; padding: 8px 10px; font-size: 14px; white-space: nowrap; }
       th { background: #f6f6f6; position: sticky; top: 0; z-index: 1; }
+      th.sortable { cursor: pointer; user-select: none; }
+      th.sortable:hover { background: #ececec; }
+      th.sortable .sort-indicator { margin-left: 4px; font-size: 11px; color: #555; }
       tbody tr:nth-child(2n) { background: #fbfbfb; }
       td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 
@@ -91,9 +94,13 @@
         <a href="{{ url_for('revenue') }}">營收</a>
         <a href="{{ url_for('inst_rank') }}">上市法人</a>
         <a href="{{ url_for('inst_rank_otc') }}">上櫃法人</a>
+        <a href="{{ url_for('tdcc') }}">大戶持股</a>
         <a href="{{ url_for('market_cap') }}">市值排名</a>
         <a href="{{ url_for('strategy') }}">策略</a>
-        <form class="nav-right" method="post" action="{{ url_for('update_market_cap') }}" style="margin:0;">
+        <form class="nav-right" method="post" action="{{ url_for('update_tdcc') }}" style="margin:0;">
+          <button type="submit">更新集保</button>
+        </form>
+        <form method="post" action="{{ url_for('update_market_cap') }}" style="margin:0;">
           <button type="submit">更新市值</button>
         </form>
         <form method="post" action="{{ url_for('sync') }}" style="margin:0;">
@@ -106,5 +113,87 @@
       {% block content %}{% endblock %}
     </div>
     {% block scripts %}{% endblock %}
+    <script>
+      (function () {
+        function parseCellValue(text) {
+          const s = (text || '').trim();
+          if (!s || s === '-' || s === '--' || s === '---' || s === 'N/A') {
+            return { empty: true, num: null, str: '' };
+          }
+          const cleaned = s.replace(/,/g, '').replace(/%/g, '').replace(/^\+/, '');
+          if (/^-?\d+(\.\d+)?$/.test(cleaned)) {
+            return { empty: false, num: Number(cleaned), str: s };
+          }
+          return { empty: false, num: null, str: s };
+        }
+
+        function attachSortableTable(table) {
+          const thead = table.tHead;
+          const tbody = table.tBodies && table.tBodies[0];
+          if (!thead || !tbody || !thead.rows.length) return;
+          const headers = Array.from(thead.rows[0].cells);
+          if (!headers.length) return;
+
+          // Skip tables that already manage their own sorting (e.g. market.html)
+          if (headers.some(th => th.hasAttribute('data-sort-key') || th.classList.contains('breadth-sort'))) {
+            return;
+          }
+
+          let activeCol = -1;
+          let activeDir = 'desc';
+
+          headers.forEach((th, colIdx) => {
+            // Do not hijack headers that contain server-side sort links
+            if (th.querySelector('a')) return;
+            th.classList.add('sortable');
+            th.title = '點一下由高到低排序，點兩下由低到高排序';
+
+            th.addEventListener('click', () => {
+              const rows = Array.from(tbody.rows).filter(
+                r => !(r.cells.length === 1 && r.cells[0].colSpan > 1)
+              );
+              if (rows.length <= 1) return;
+
+              if (activeCol === colIdx) {
+                activeDir = activeDir === 'desc' ? 'asc' : 'desc';
+              } else {
+                activeCol = colIdx;
+                activeDir = 'desc';
+              }
+
+              headers.forEach(h => {
+                const ind = h.querySelector('.sort-indicator');
+                if (ind) ind.remove();
+              });
+              const span = document.createElement('span');
+              span.className = 'sort-indicator';
+              span.textContent = activeDir === 'desc' ? '▼' : '▲';
+              th.appendChild(span);
+
+              const dirSign = activeDir === 'desc' ? -1 : 1;
+              rows.sort((a, b) => {
+                const va = parseCellValue(a.cells[colIdx] ? a.cells[colIdx].textContent : '');
+                const vb = parseCellValue(b.cells[colIdx] ? b.cells[colIdx].textContent : '');
+                if (va.empty && vb.empty) return 0;
+                if (va.empty) return 1;
+                if (vb.empty) return -1;
+                if (va.num !== null && vb.num !== null) {
+                  return (va.num - vb.num) * dirSign;
+                }
+                return va.str.localeCompare(vb.str, 'zh-Hant', { numeric: true }) * dirSign;
+              });
+
+              const frag = document.createDocumentFragment();
+              rows.forEach(r => frag.appendChild(r));
+              tbody.appendChild(frag);
+            });
+          });
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+          document.querySelectorAll('table').forEach(attachSortableTable);
+        });
+      })();
+    </script>
   </body>
 </html>
