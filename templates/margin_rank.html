@@ -1,0 +1,97 @@
+{% extends 'base.html' %}
+{% block content %}
+  <h2>融資／融券增減與融資使用率排行（上市）</h2>
+
+  {% if latest_date %}
+    <p class="muted">
+      資券資料截至：{{ latest_date.strftime('%Y-%m-%d') }}（DB 已累積 {{ available_days }} 個資券交易日；單位：張；點擊任一欄位表頭可直接重新排序）
+    </p>
+  {% else %}
+    <p class="muted">DB 目前沒有資券資料，請先按上方「更新DB」或大盤頁「更新大盤資料」。</p>
+  {% endif %}
+
+  <form class="row card" method="get" action="{{ url_for('margin_rank') }}">
+    <label>
+      類別：
+      <select name="kind" style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
+        <option value="financing" {% if kind == 'financing' %}selected{% endif %}>融資增減</option>
+        <option value="securities" {% if kind == 'securities' %}selected{% endif %}>融券增減</option>
+      </select>
+    </label>
+    <label>
+      預設排序欄位：
+      <select name="sort" style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
+        {% for w in windows %}
+          <option value="{{ w }}" {% if sort_by == (w|string) %}selected{% endif %}>近 {{ w }} 日增減</option>
+        {% endfor %}
+        <option value="usage" {% if sort_by == 'usage' %}selected{% endif %}>當日融資使用率</option>
+      </select>
+    </label>
+    <label>
+      方向：
+      <select name="dir" style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
+        <option value="desc" {% if direction == 'desc' %}selected{% endif %}>由高到低</option>
+        <option value="asc" {% if direction == 'asc' %}selected{% endif %}>由低到高</option>
+      </select>
+    </label>
+    <label>
+      顯示筆數：
+      <input type="number" name="limit" value="{{ limit }}" min="10" max="2000" style="min-width: 90px; width: 90px;" />
+    </label>
+    <button type="submit">查詢</button>
+  </form>
+
+  <div class="spacer"></div>
+
+  <div class="card">
+    <strong>欄位說明</strong>
+    <span class="muted">
+      各天期為近 N 個資券交易日累計{{ '融資' if kind == 'financing' else '融券' }}增減張數；
+      <strong>當日融資使用率(%)</strong> ＝ 融資今日餘額 ÷ 融資限額 × 100%；
+      <strong>券資比(%)</strong> ＝ 融券今日餘額 ÷ 融資今日餘額 × 100%。
+    </span>
+  </div>
+
+  <div class="spacer"></div>
+
+  <div class="card table-card">
+    <table>
+      <thead>
+        <tr>
+          <th class="num">#</th>
+          <th>代號</th>
+          <th>名稱</th>
+          <th class="num">{{ '融資餘額(張)' if kind == 'financing' else '融券餘額(張)' }}</th>
+          {% for w in windows %}
+            <th class="num">近{{ w }}日增減</th>
+          {% endfor %}
+          <th class="num">券資比(%)</th>
+          <th class="num">當日融資使用率(%)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+          <tr>
+            <td class="num">{{ loop.index }}</td>
+            <td><a href="{{ url_for('kline', code=r.code) }}">{{ r.code }}</a></td>
+            <td>{{ r.name }}</td>
+            <td class="num">{{ '{:,}'.format(r.financing_balance if kind == 'financing' else r.securities_balance) }}</td>
+            {% for w in windows %}
+              {% set v = r.changes.get(w) %}
+              <td class="num {% if v is not none and v > 0 %}positive{% elif v is not none and v < 0 %}negative{% endif %}">
+                {% if v is not none %}{{ '{:+,}'.format(v) }}{% else %}-{% endif %}
+              </td>
+            {% endfor %}
+            <td class="num">{% if r.short_margin_ratio is not none %}{{ '%.2f'|format(r.short_margin_ratio) }}%{% else %}-{% endif %}</td>
+            <td class="num">{% if r.financing_usage_pct is not none %}{{ '%.2f'|format(r.financing_usage_pct) }}%{% else %}-{% endif %}</td>
+          </tr>
+        {% endfor %}
+        {% if rows|length == 0 %}
+          <tr>
+            <td colspan="11" class="muted">（沒有資料，請先按上方「更新DB」或大盤頁「更新大盤資料」）</td>
+          </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+{% endblock %}

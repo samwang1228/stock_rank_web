@@ -12,6 +12,7 @@ from unittest import mock
 from stock_db import (
     db_session,
     select_margin_change_candidates,
+    select_margin_rank,
     select_market_overview,
     select_short_margin_ratio_candidates,
     select_stock_margin_for_code,
@@ -377,6 +378,44 @@ class StockMarginDbTests(unittest.TestCase):
             self.assertEqual(int(row["foreign_net"]), 15000000000)
             self.assertEqual(int(row["futures_short_total"]), 35000)
 
+    def test_select_margin_rank_windows_and_usage_sort(self) -> None:
+        with db_session(self.db_path) as conn:
+            rows, latest_d, avail = select_margin_rank(
+                conn,
+                kind="financing",
+                windows=(1, 3, 7, 14, 30),
+                sort_by="1",
+                direction="desc",
+            )
+            self.assertEqual(latest_d, self.d2)
+            self.assertEqual(avail, 2)
+            # 2317 (+50) > 9999 (0) > 2330 (-50) on 1-day financing change
+            self.assertEqual([r["code"] for r in rows], ["2317", "9999", "2330"])
+            self.assertEqual(rows[0]["changes"][1], 50)
+            self.assertIsNone(rows[0]["changes"][3])
+
+            # Sort by financing_usage_pct descending: 2330 (9%) > 2317 (6.5%) > 9999 (None)
+            usage_rows, _, _ = select_margin_rank(
+                conn,
+                kind="financing",
+                windows=(1, 3, 7, 14, 30),
+                sort_by="usage",
+                direction="desc",
+            )
+            self.assertEqual([r["code"] for r in usage_rows], ["2330", "2317", "9999"])
+            self.assertAlmostEqual(float(usage_rows[0]["financing_usage_pct"]), 9.0)
+
+            # Securities 1-day change descending: 2330 (+60) > 2317 (+1) > 9999 (0)
+            sec_rows, _, _ = select_margin_rank(
+                conn,
+                kind="securities",
+                windows=(1, 3, 7, 14, 30),
+                sort_by="1",
+                direction="desc",
+            )
+            self.assertEqual([r["code"] for r in sec_rows], ["2330", "2317", "9999"])
+            self.assertEqual(sec_rows[0]["changes"][1], 60)
+
 
 class MarginWebRoutesTests(unittest.TestCase):
     """Verify /kline and /strategy render margin/short data and filters."""
@@ -444,6 +483,12 @@ class MarginWebRoutesTests(unittest.TestCase):
                 self.assertIn("2330", strat_html)
                 self.assertIn("-100", strat_html)
                 self.assertIn("20.00%", strat_html)
+
+                margin_resp = client.get("/margin?kind=financing&sort=usage&dir=desc")
+                self.assertEqual(margin_resp.status_code, 200)
+                margin_html = margin_resp.get_data(as_text=True)
+                self.assertIn("當日融資使用率(%)", margin_html)
+                self.assertIn("9.00%", margin_html)
             finally:
                 if old_db is None:
                     os.environ.pop("STOCK_DB_PATH", None)

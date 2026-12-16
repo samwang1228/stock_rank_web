@@ -625,6 +625,140 @@ def select_short_margin_ratio_candidates(
     return out, latest
 
 
+def select_margin_rank(
+    conn: sqlite3.Connection,
+    *,
+    kind: str = "financing",
+    windows: tuple[int, ...] = (1, 3, 7, 14, 30),
+    sort_by: str = "1",
+    direction: str = "desc",
+    limit: int = 200,
+) -> tuple[list[dict[str, object]], dt.date | None, int]:
+    """Rank stocks by multi-window financing/securities changes and usage rate."""
+    kind_norm = (
+        "securities"
+        if str(kind or "").strip().lower() == "securities"
+        else "financing"
+    )
+    change_col = (
+        "securities_change"
+        if kind_norm == "securities"
+        else "financing_change"
+    )
+    direction_norm = (
+        "asc" if str(direction or "").strip().lower() == "asc" else "desc"
+    )
+    max_w = max(windows) if windows else 1
+
+    date_rows = conn.execute(
+        "SELECT DISTINCT date FROM stock_margin ORDER BY date DESC LIMIT ?",
+        (max_w,),
+    ).fetchall()
+    if not date_rows:
+        return [], None, 0
+
+    date_strings = [str(r["date"]) for r in date_rows]
+    latest_s = date_strings[0]
+    latest_d = _str_to_date(latest_s)
+    available_days = len(date_strings)
+
+    window_sets = {
+        w: set(date_strings[:w]) for w in windows if available_days >= w
+    }
+    placeholders = ",".join("?" for _ in date_strings)
+    raw = conn.execute(
+        f"""
+        SELECT date, code, name,
+               financing_balance, financing_change, financing_limit,
+               securities_balance, securities_change
+        FROM stock_margin
+        WHERE date IN ({placeholders})
+        """,
+        date_strings,
+    ).fetchall()
+
+    by_code: dict[str, dict[str, object]] = {}
+    for row in raw:
+        code = str(row["code"])
+        date_s = str(row["date"])
+        entry = by_code.setdefault(
+            code,
+            {
+                "code": code,
+                "name": str(row["name"]),
+                "has_latest": False,
+                "financing_balance": 0,
+                "financing_limit": 0,
+                "securities_balance": 0,
+                "changes": {w: 0 for w in window_sets},
+            },
+        )
+        if date_s == latest_s:
+            entry["has_latest"] = True
+            entry["name"] = str(row["name"])
+            entry["financing_balance"] = int(row["financing_balance"])
+            entry["financing_limit"] = int(row["financing_limit"])
+            entry["securities_balance"] = int(row["securities_balance"])
+
+        delta = int(row[change_col])
+        changes_map: dict[int, int] = entry["changes"]  # type: ignore[assignment]
+        for w, dset in window_sets.items():
+            if date_s in dset:
+                changes_map[w] = int(changes_map[w]) + delta
+
+    rows: list[dict[str, object]] = []
+    for entry in by_code.values():
+        if not entry["has_latest"]:
+            continue
+        f_bal = int(entry["financing_balance"])
+        f_lim = int(entry["financing_limit"])
+        s_bal = int(entry["securities_balance"])
+        changes_map = entry["changes"]  # type: ignore[assignment]
+        changes_out: dict[int, int | None] = {
+            w: (int(changes_map[w]) if w in window_sets else None)
+            for w in windows
+        }
+        rows.append(
+            {
+                "code": str(entry["code"]),
+                "name": str(entry["name"]),
+                "financing_balance": f_bal,
+                "securities_balance": s_bal,
+                "changes": changes_out,
+                "short_margin_ratio": (
+                    (s_bal / f_bal) * 100.0 if f_bal > 0 else None
+                ),
+                "financing_usage_pct": (
+                    (f_bal / f_lim) * 100.0 if f_lim > 0 else None
+                ),
+            }
+        )
+
+    def _sort_val(item: dict[str, object]) -> float | None:
+        if sort_by == "usage":
+            val = item["financing_usage_pct"]
+            return float(val) if val is not None else None
+        try:
+            w_key = int(sort_by)
+        except ValueError:
+            w_key = windows[0]
+        val = item["changes"].get(w_key)  # type: ignore[union-attr]
+        return float(val) if val is not None else None
+
+    def _sort_key(item: dict[str, object]):
+        val = _sort_val(item)
+        if val is None:
+            return (1, 0.0, str(item["code"]))
+        return (
+            0,
+            val if direction_norm == "asc" else -val,
+            str(item["code"]),
+        )
+
+    rows.sort(key=_sort_key)
+    return rows[: max(1, int(limit))], latest_d, available_days
+
+
 def upsert_tdcc_holders(
     conn: sqlite3.Connection,
     d: dt.date,

@@ -41,6 +41,7 @@ from stock_db import (
     select_institution_net_buy_rank_full,
     select_institution_trades_for_code,
     select_margin_change_candidates,
+    select_margin_rank,
     select_market_cap_top,
     select_market_overview,
     select_short_margin_ratio_candidates,
@@ -1047,6 +1048,49 @@ def create_app() -> Flask:
         except Exception as exc:  # noqa: BLE001
             return redirect(url_for("tdcc", error=str(exc)))
         return redirect(url_for("tdcc", updated="1"))
+
+    @app.get("/margin")
+    def margin_rank():
+        """Render multi-window financing/securities change and usage rankings."""
+        windows = (1, 3, 7, 14, 30)
+        kind = (request.args.get("kind") or "financing").strip().lower()
+        if kind not in {"financing", "securities"}:
+            kind = "financing"
+        allowed_sorts = {str(w) for w in windows} | {"usage"}
+        sort_by = (request.args.get("sort") or "1").strip().lower()
+        if sort_by not in allowed_sorts:
+            sort_by = "1"
+        direction = (request.args.get("dir") or "desc").strip().lower()
+        if direction not in {"asc", "desc"}:
+            direction = "desc"
+        try:
+            limit = int(request.args.get("limit", "200"))
+        except ValueError:
+            limit = 200
+        limit = max(10, min(limit, 2000))
+
+        with db_session(db_path) as conn:
+            rows, latest_date, available_days = select_margin_rank(
+                conn,
+                kind=kind,
+                windows=windows,
+                sort_by=sort_by,
+                direction=direction,
+                limit=limit,
+            )
+
+        return render_template(
+            "margin_rank.html",
+            title="資券排行",
+            kind=kind,
+            windows=windows,
+            sort_by=sort_by,
+            direction=direction,
+            limit=limit,
+            rows=rows,
+            latest_date=latest_date,
+            available_days=available_days,
+        )
 
     @app.get("/tdcc")
     def tdcc():
