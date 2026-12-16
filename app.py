@@ -33,6 +33,7 @@ from stock_db import (
     list_watchlist,
     resolve_watchlist_code,
     search_stocks,
+    select_bars_for_last_n_trading_days,
     select_close_volume_for_dates,
     select_closes_for_dates,
     select_closes_for_last_n_trading_days,
@@ -64,6 +65,136 @@ DAILY_DIRECTION_COLORS = {
     -1: "#2ca02c",
 }
 CANDLE_HOVER_INFO = "all"
+
+STRATEGY_PRESETS: tuple[dict[str, object], ...] = (
+    {
+        "id": "chip_consolidation",
+        "name": "籌碼沉澱・法人收貨",
+        "description": "篩選外資與投信連續買超、同時散戶融資減少的標的，代表籌碼正從散戶流向主力法人手中，適合尋找波段布局機會。",
+        "summary": "外資+投信連買 3 天 ＋ 近 5 日融資減少 ＋ 5 日成交值 Top 150",
+        "params": {
+            "inst": "foreign_trust",
+            "c_days": 3,
+            "margin_days": 5,
+            "margin_dir": "decrease",
+            "t_days": 5,
+            "t_topk": 150,
+        },
+    },
+    {
+        "id": "trust_momentum",
+        "name": "投信認養波段",
+        "description": "鎖定投信連續買超且近 5 日買超排名前段、股價維持強勢的股票，常見於季底作帳或中小型主流族群。",
+        "summary": "投信連買 3 天 ＋ 5 日投信買超 Top 80 ＋ 5 日漲幅 Top 150",
+        "params": {
+            "inst": "trust",
+            "c_days": 3,
+            "m_days": 5,
+            "m_topk": 80,
+            "n_days": 5,
+            "n_topk": 150,
+        },
+    },
+    {
+        "id": "volume_breakout",
+        "name": "帶量起漲突破",
+        "description": "找出近期成交量明顯放大、短線漲幅領先且法人同步買超的標的，適合追蹤剛發動攻擊的短線強勢股。",
+        "summary": "3 日量能提升 Top 100 ＋ 5 日漲幅 Top 100 ＋ 3 日外資+投信買超 Top 150",
+        "params": {
+            "v_days": 3,
+            "v_topk": 100,
+            "n_days": 5,
+            "n_topk": 100,
+            "inst": "foreign_trust",
+            "m_days": 3,
+            "m_topk": 150,
+        },
+    },
+    {
+        "id": "short_squeeze",
+        "name": "軋空潛力股",
+        "description": "券資比達 10% 以上代表空單比例偏高，搭配近 10 日股價強勢與足夠成交值，容易在空單回補時放大漲勢。",
+        "summary": "券資比 >= 10% ＋ 10 日漲幅 Top 150 ＋ 5 日成交值 Top 200",
+        "params": {
+            "min_short_ratio": 10,
+            "n_days": 10,
+            "n_topk": 150,
+            "t_days": 5,
+            "t_topk": 200,
+        },
+    },
+    {
+        "id": "foreign_large_cap",
+        "name": "外資回補權值股",
+        "description": "聚焦市值前 100 大權值股，搭配近 5 日外資買超前段與中期趨勢偏強，波動相對溫和、適合穩健追蹤（需先更新市值）。",
+        "summary": "市值前 100 ＋ 5 日外資買超 Top 80 ＋ 20 日漲幅 Top 200",
+        "params": {
+            "cap_topl": 100,
+            "inst": "foreign",
+            "m_days": 5,
+            "m_topk": 80,
+            "n_days": 20,
+            "n_topk": 200,
+        },
+    },
+    {
+        "id": "tdcc_accumulation",
+        "name": "大戶吃貨集中",
+        "description": "結合集保 400 張以上大戶持股週增、散戶融資減少與法人買超，從中長線籌碼集中度切入（需累積至少 2 週集保資料）。",
+        "summary": "400 張大戶近 1 週增加 >= 0.5% ＋ 近 5 日融資減少 ＋ 5 日外資+投信買超 Top 200",
+        "params": {
+            "tdcc_tier": "400",
+            "tdcc_weeks": 1,
+            "tdcc_min_diff": 0.5,
+            "margin_days": 5,
+            "margin_dir": "decrease",
+            "inst": "foreign_trust",
+            "m_days": 5,
+            "m_topk": 200,
+        },
+    },
+    {
+        "id": "low_vol_defense",
+        "name": "低波動抗跌慢牛（弱勢盤防禦）",
+        "description": "大盤弱勢時，找籌碼穩、跌不動、波動溫和的避風港，兼顧下檔保護與基本流動性。",
+        "summary": "20 日最大回撤 >= -8% ＋ ATR/股價 <= 2.5% ＋ 外資+投信連買 3 天 ＋ 5 日成交值 Top 150",
+        "params": {
+            "min_dd_20d": -8,
+            "max_atr_pct": 2.5,
+            "inst": "foreign_trust",
+            "c_days": 3,
+            "t_days": 5,
+            "t_topk": 150,
+        },
+    },
+    {
+        "id": "high_vol_momentum",
+        "name": "高波動短線動能（當沖／隔日沖標的）",
+        "description": "短線交易最怕「不動」，直接用 ATR／股價篩出單日振幅夠大、量能放大且流動性足夠的標的（可另加券資比 >= 10% 抓高波動軋空）。",
+        "summary": "ATR/股價 >= 3.5% ＋ 5 日成交值 Top 100 ＋ 3 日量能提升 Top 100",
+        "params": {
+            "min_atr_pct": 3.5,
+            "t_days": 5,
+            "t_topk": 100,
+            "v_days": 3,
+            "v_topk": 100,
+        },
+    },
+    {
+        "id": "vol_squeeze_breakout",
+        "name": "波動收斂待變盤（量縮整理）",
+        "description": "股價經過一段時間橫盤，波動率壓縮到低檔，搭配大戶偷偷吃貨與散戶退場，等待出量突破（需累積至少 3 週集保資料）。",
+        "summary": "20 日年化波動度 <= 25% ＋ 400 張大戶近 2 週增加 >= 0.5% ＋ 近 5 日融資減少",
+        "params": {
+            "max_vol_20d": 25,
+            "tdcc_tier": "400",
+            "tdcc_weeks": 2,
+            "tdcc_min_diff": 0.5,
+            "margin_days": 5,
+            "margin_dir": "decrease",
+        },
+    },
+)
 
 
 @dataclass(frozen=True)
@@ -2141,6 +2272,19 @@ def create_app() -> Flask:
                 return None
             return v if v >= 0 else None
 
+        def to_float(value: str | None) -> float | None:
+            """Parse any finite float query value, or return None."""
+            if value is None:
+                return None
+            s = str(value).strip()
+            if not s:
+                return None
+            try:
+                v = float(s)
+            except ValueError:
+                return None
+            return v if math.isfinite(v) else None
+
         n_days = to_int(request.args.get("n_days"))
         n_topk = to_int(request.args.get("n_topk"))
         m_days = to_int(request.args.get("m_days"))
@@ -2160,6 +2304,11 @@ def create_app() -> Flask:
             tdcc_tier = ""
         tdcc_weeks = to_int(request.args.get("tdcc_weeks"))
         tdcc_min_diff = to_nonneg_float(request.args.get("tdcc_min_diff"))
+        max_vol_20d = to_nonneg_float(request.args.get("max_vol_20d"))
+        min_atr_pct = to_nonneg_float(request.args.get("min_atr_pct"))
+        max_atr_pct = to_nonneg_float(request.args.get("max_atr_pct"))
+        min_dd_20d = to_float(request.args.get("min_dd_20d"))
+        active_preset = (request.args.get("preset") or "").strip()
         market_regime = (
             (request.args.get("market_regime") or "").strip().lower()
         )
@@ -2208,6 +2357,15 @@ def create_app() -> Flask:
             "margin_change": bool(margin_days and margin_dir),
             "short_ratio": bool(min_short_ratio is not None),
             "tdcc": bool(tdcc_tier),
+            "risk": bool(
+                asof
+                and (
+                    max_vol_20d is not None
+                    or min_atr_pct is not None
+                    or max_atr_pct is not None
+                    or min_dd_20d is not None
+                )
+            ),
             "market_regime": bool(market_regime),
         }
 
@@ -2240,6 +2398,12 @@ def create_app() -> Flask:
                 tdcc_tier=tdcc_tier,
                 tdcc_weeks=tdcc_weeks,
                 tdcc_min_diff=tdcc_min_diff,
+                max_vol_20d=max_vol_20d,
+                min_atr_pct=min_atr_pct,
+                max_atr_pct=max_atr_pct,
+                min_dd_20d=min_dd_20d,
+                presets=STRATEGY_PRESETS,
+                active_preset=active_preset,
                 inst_options=inst_options,
                 market_context=market_context,
                 market_regime=market_regime,
@@ -2472,6 +2636,46 @@ def create_app() -> Flask:
                             r["pct_diff"]
                         )
 
+            # 10) 風險／波動條件（20日波動度 / ATR佔股價比 / 20日最大回撤）
+            if used["risk"] and not hard_fail:
+                grouped_bars = select_bars_for_last_n_trading_days(
+                    conn, 25, codes=code_set
+                )
+                risk_codes: set[str] = set()
+                for code, (b_name, stock_bars) in grouped_bars.items():
+                    rm = calculate_stock_risk(stock_bars)
+                    vol20 = rm.get("volatility_20d_pct")
+                    atr_pct = rm.get("atr_14_pct")
+                    dd20 = rm.get("max_drawdown_20d_pct")
+                    if max_vol_20d is not None and (
+                        vol20 is None or vol20 > max_vol_20d
+                    ):
+                        continue
+                    if min_atr_pct is not None and (
+                        atr_pct is None or atr_pct < min_atr_pct
+                    ):
+                        continue
+                    if max_atr_pct is not None and (
+                        atr_pct is None or atr_pct > max_atr_pct
+                    ):
+                        continue
+                    if min_dd_20d is not None and (
+                        dd20 is None or dd20 < min_dd_20d
+                    ):
+                        continue
+                    risk_codes.add(code)
+                    if b_name:
+                        metrics.setdefault(code, {})["name"] = b_name
+                    metrics.setdefault(code, {})["vol_20d"] = vol20
+                    metrics.setdefault(code, {})["atr_14_pct"] = atr_pct
+                    metrics.setdefault(code, {})["dd_20d"] = dd20
+
+                code_set = (
+                    risk_codes
+                    if code_set is None
+                    else (code_set & risk_codes)
+                )
+
             if (
                 used["market_regime"]
                 and market_context["regime"] != market_regime
@@ -2585,6 +2789,12 @@ def create_app() -> Flask:
             tdcc_tier=tdcc_tier,
             tdcc_weeks=tdcc_weeks,
             tdcc_min_diff=tdcc_min_diff,
+            max_vol_20d=max_vol_20d,
+            min_atr_pct=min_atr_pct,
+            max_atr_pct=max_atr_pct,
+            min_dd_20d=min_dd_20d,
+            presets=STRATEGY_PRESETS,
+            active_preset=active_preset,
             inst_options=inst_options,
             market_context=market_context,
             market_regime=market_regime,

@@ -1336,6 +1336,62 @@ def select_closes_for_last_n_trading_days(
     return select_closes_for_dates(conn, dates)
 
 
+def select_bars_for_last_n_trading_days(
+    conn: sqlite3.Connection,
+    n: int,
+    *,
+    codes: Iterable[str] | None = None,
+) -> dict[str, tuple[str, list[BarRow]]]:
+    """Fetch chronological OHLCV bars over the latest N trading dates per stock."""
+    cur_dates = conn.execute(
+        "SELECT date FROM day_meta ORDER BY date DESC LIMIT ?", (int(n),)
+    ).fetchall()
+    date_strings = sorted(str(r["date"]) for r in cur_dates)
+    if not date_strings:
+        return {}
+
+    date_ph = ",".join("?" for _ in date_strings)
+    params: list[object] = list(date_strings)
+    code_clause = ""
+    if codes is not None:
+        code_list = sorted({str(c) for c in codes})
+        if not code_list:
+            return {}
+        code_ph = ",".join("?" for _ in code_list)
+        code_clause = f" AND code IN ({code_ph})"
+        params.extend(code_list)
+
+    rows = conn.execute(
+        f"""
+        SELECT date, code, name, open, high, low, close, volume
+        FROM bars
+        WHERE date IN ({date_ph}){code_clause}
+        ORDER BY code ASC, date ASC
+        """,
+        params,
+    ).fetchall()
+
+    grouped: dict[str, tuple[str, list[BarRow]]] = {}
+    for r in rows:
+        code = str(r["code"])
+        name = str(r["name"])
+        bar = BarRow(
+            date=_str_to_date(r["date"]),
+            open=float(r["open"]),
+            high=float(r["high"]),
+            low=float(r["low"]),
+            close=float(r["close"]),
+            volume=int(r["volume"]),
+        )
+        if code not in grouped:
+            grouped[code] = (name, [bar])
+        else:
+            prev_name, bar_list = grouped[code]
+            bar_list.append(bar)
+            grouped[code] = (name or prev_name, bar_list)
+    return grouped
+
+
 def select_institution_net_buy_rank(
     conn: sqlite3.Connection,
     *,
