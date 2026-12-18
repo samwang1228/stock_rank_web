@@ -23,6 +23,7 @@ from stock_db import (
 from tw_market_data import (
     DailyBar,
     MarginTrade,
+    _load_or_fetch_json,
     clear_memory_cache,
     fetch_twse_margin_payload,
     parse_twse_margin_trades,
@@ -199,6 +200,26 @@ class ParseTwseMarginTradesTests(unittest.TestCase):
                     )
                     self.assertEqual(res2, empty_payload)
                 self.assertFalse(os.path.exists(new_cache_path))
+
+    def test_load_or_fetch_json_does_not_cache_non_ok_stat_in_memory(
+        self,
+    ) -> None:
+        clear_memory_cache()
+        empty = {"stat": "很抱歉，沒有符合條件的資料"}
+        ok = {"stat": "OK", "data": [[1, 2]]}
+        with tempfile.TemporaryDirectory() as cache_dir:
+            with mock.patch(
+                "tw_market_data._fetch_json", side_effect=[empty, ok]
+            ) as mocked:
+                r1 = _load_or_fetch_json(
+                    cache_dir, "twse_20261218", "https://example.test", use_cache=True
+                )
+                r2 = _load_or_fetch_json(
+                    cache_dir, "twse_20261218", "https://example.test", use_cache=True
+                )
+                self.assertEqual(r1, empty)
+                self.assertEqual(r2, ok)
+                self.assertEqual(mocked.call_count, 2)
 
 
 class StockMarginDbTests(unittest.TestCase):

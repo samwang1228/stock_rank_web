@@ -191,7 +191,10 @@ def sync_last_n_trading_days(
         return len(margin_trades)
 
     def is_known_non_trading(d: dt.date) -> bool:
-        """Check whether a calendar date is recorded as a non-trading day."""
+        """Check whether a past calendar date is recorded as a non-trading day."""
+        # 當日資料可能只是尚未公布，永遠不當作已知休市日永久跳過
+        if d >= dt.date.today():
+            return False
         row = conn.execute(
             "SELECT 1 FROM non_trading_days WHERE date=? LIMIT 1",
             (d.isoformat(),),
@@ -199,7 +202,10 @@ def sync_last_n_trading_days(
         return row is not None
 
     def mark_non_trading(d: dt.date, *, reason: str) -> None:
-        """Record that a calendar date has no market trading data."""
+        """Record that a past calendar date has no market trading data."""
+        if d >= dt.date.today():
+            log(f"略過：{d.isoformat()}（當日資料尚未公布，不標記為休市日）")
+            return
         now_utc = dt.datetime.now(dt.timezone.utc).isoformat(
             timespec="seconds"
         )

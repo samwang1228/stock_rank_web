@@ -285,6 +285,13 @@ def _fetch_json(
     raise RuntimeError(f"抓取失敗: {url} ({last_err})")
 
 
+def _is_cacheable_payload(payload: object) -> bool:
+    """Avoid caching TWSE/TPEx responses that explicitly report non-OK status."""
+    if isinstance(payload, dict) and "stat" in payload:
+        return str(payload.get("stat") or "").strip().upper() == "OK"
+    return True
+
+
 def _load_or_fetch_json(
     cache_dir: str, cache_key: str, url: str, *, use_cache: bool
 ) -> dict:
@@ -292,25 +299,27 @@ def _load_or_fetch_json(
     use_disk = disk_cache_enabled()
     if use_cache:
         hit, cached = _mem_cache_get(cache_dir, cache_key)
-        if hit and isinstance(cached, dict):
+        if hit and isinstance(cached, dict) and _is_cacheable_payload(cached):
             return cached
         if use_disk:
             path = os.path.join(cache_dir, f"{cache_key}.json")
             if os.path.exists(path):
                 with open(path, "r", encoding="utf-8") as f:
                     payload = json.load(f)
-                _mem_cache_set(cache_dir, cache_key, payload)
-                return payload
+                if _is_cacheable_payload(payload):
+                    _mem_cache_set(cache_dir, cache_key, payload)
+                    return payload
 
     payload = _fetch_json(url)
-    _mem_cache_set(cache_dir, cache_key, payload)
-    if use_disk:
-        os.makedirs(cache_dir, exist_ok=True)
-        path = os.path.join(cache_dir, f"{cache_key}.json")
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False)
-        os.replace(tmp, path)
+    if _is_cacheable_payload(payload):
+        _mem_cache_set(cache_dir, cache_key, payload)
+        if use_disk:
+            os.makedirs(cache_dir, exist_ok=True)
+            path = os.path.join(cache_dir, f"{cache_key}.json")
+            tmp = f"{path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+            os.replace(tmp, path)
     return payload
 
 
@@ -321,25 +330,27 @@ def _load_or_fetch_json_any(
     use_disk = disk_cache_enabled()
     if use_cache:
         hit, cached = _mem_cache_get(cache_dir, cache_key)
-        if hit:
+        if hit and _is_cacheable_payload(cached):
             return cached
         if use_disk:
             path = os.path.join(cache_dir, f"{cache_key}.json")
             if os.path.exists(path):
                 with open(path, "r", encoding="utf-8") as f:
                     payload = json.load(f)
-                _mem_cache_set(cache_dir, cache_key, payload)
-                return payload
+                if _is_cacheable_payload(payload):
+                    _mem_cache_set(cache_dir, cache_key, payload)
+                    return payload
 
     payload = _fetch_json_any(url)
-    _mem_cache_set(cache_dir, cache_key, payload)
-    if use_disk:
-        os.makedirs(cache_dir, exist_ok=True)
-        path = os.path.join(cache_dir, f"{cache_key}.json")
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False)
-        os.replace(tmp, path)
+    if _is_cacheable_payload(payload):
+        _mem_cache_set(cache_dir, cache_key, payload)
+        if use_disk:
+            os.makedirs(cache_dir, exist_ok=True)
+            path = os.path.join(cache_dir, f"{cache_key}.json")
+            tmp = f"{path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+            os.replace(tmp, path)
     return payload
 
 
