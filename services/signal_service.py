@@ -16,7 +16,9 @@ from stock_db import (
 
 SIGNAL_OPTIONS: tuple[tuple[str, str], ...] = (
     ("all", "全部訊號（命中任一）"),
+    ("high_90", "創90日新高"),
     ("high_60", "創60日新高／距高點3%內"),
+    ("high_30", "創30日新高"),
     ("ma_bull", "均線多頭排列"),
     ("ma_squeeze_breakout", "均線糾結突破"),
     ("vol_bull_candle", "帶量長紅"),
@@ -58,7 +60,11 @@ def evaluate_stock_signals(
         volume / avg_vol_20 if avg_vol_20 is not None and avg_vol_20 > 0 else None
     )
 
-    # 1) 60-day high / within 3% of 60-day high
+    # 1) 30 / 60 / 90-day highs (and within 3% of 60-day high)
+    window_30 = bars[-30:]
+    high_30 = max(float(b.high) for b in window_30)
+    is_new_high_30 = len(window_30) >= 30 and high_30 > 0 and high >= high_30
+
     window_60 = bars[-60:]
     high_60 = max(float(b.high) for b in window_60)
     dist_high_60_pct = (
@@ -70,6 +76,10 @@ def evaluate_stock_signals(
         and dist_high_60_pct is not None
         and dist_high_60_pct >= -3.0
     )
+
+    window_90 = bars[-90:]
+    high_90 = max(float(b.high) for b in window_90)
+    is_new_high_90 = len(window_90) >= 90 and high_90 > 0 and high >= high_90
 
     # 2) MA bullish alignment: Close > MA5 > MA10 > MA20 > MA60
     ma5 = _ma(closes, 5)
@@ -149,22 +159,40 @@ def evaluate_stock_signals(
     is_rs_strong = bool(rs_20 is not None and rs_20 >= 5.0)
 
     tags: list[tuple[str, str]] = []
-    if is_new_high_60:
+    flags: set[str] = set()
+
+    if is_new_high_90:
+        flags.add("high_90")
+    if is_new_high_60 or is_near_high_60:
+        flags.add("high_60")
+    if is_new_high_30:
+        flags.add("high_30")
+
+    # Show only the highest new-high tier badge to avoid inflating signal_count
+    if is_new_high_90:
+        tags.append(("high_90", "創90日新高"))
+    elif is_new_high_60:
         tags.append(("high_60", "創60日新高"))
+    elif is_new_high_30:
+        tags.append(("high_30", "創30日新高"))
     elif is_near_high_60:
         tags.append(("high_60", "距高點≤3%"))
+
     if is_ma_bull:
         tags.append(("ma_bull", "均線多頭"))
+        flags.add("ma_bull")
     if is_ma_squeeze_breakout:
         tags.append(("ma_squeeze_breakout", "糾結突破"))
+        flags.add("ma_squeeze_breakout")
     if is_vol_bull_candle:
         tags.append(("vol_bull_candle", "帶量長紅"))
+        flags.add("vol_bull_candle")
     if is_gap_up:
         tags.append(("gap_up", "跳空缺口"))
+        flags.add("gap_up")
     if is_rs_strong:
         tags.append(("rs_strong", "RS強勢"))
-
-    flags = {key for key, _ in tags}
+        flags.add("rs_strong")
     return {
         "close": close,
         "chg_pct": chg_pct,
@@ -198,7 +226,7 @@ def scan_technical_signals(
     signal_norm = signal if signal in allowed else "all"
     min_vol_shares = max(0, int(min_volume_lots)) * 1000
 
-    grouped = select_bars_for_last_n_trading_days(conn, 61)
+    grouped = select_bars_for_last_n_trading_days(conn, 101)
     index_closes = {
         str(row["date"]): float(row["index_close"])
         for row in select_market_overview(conn, limit=65)

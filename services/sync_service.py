@@ -65,12 +65,12 @@ class SyncManager:
         def runner() -> None:
             t0 = time.time()
             try:
-                self._log("同步近 61 個交易日（含自動補齊/刪除舊資料）")
+                self._log("同步近 101 個交易日（含自動補齊/刪除舊資料）")
                 with db_session(self.db_path) as conn:
                     latest = sync_last_n_trading_days(
                         conn,
                         end_date=dt.date.today(),
-                        keep_trading_days=61,
+                        keep_trading_days=101,
                         cache_dir=self.cache_dir,
                         use_cache=True,
                         per_day_delay=float(

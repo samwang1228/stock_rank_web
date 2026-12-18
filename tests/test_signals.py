@@ -40,9 +40,36 @@ class SignalEvaluationTests(unittest.TestCase):
         assert ev is not None
         flags = ev["flags"]
         self.assertIn("high_60", flags)
+        self.assertIn("high_30", flags)
+        self.assertNotIn("high_90", flags)
         self.assertIn("ma_bull", flags)
         self.assertIn("rs_strong", flags)
         self.assertGreater(float(ev["rs_20"]), 5.0)
+
+    def test_detects_90_day_high_and_shows_highest_tier_badge_only(self) -> None:
+        base = dt.date(2026, 7, 1)
+        bars = [
+            BarRow(
+                date=base + dt.timedelta(days=i),
+                open=100.0 + i * 0.5,
+                high=101.0 + i * 0.5,
+                low=99.5 + i * 0.5,
+                close=100.5 + i * 0.5,
+                volume=1_000_000,
+            )
+            for i in range(95)
+        ]
+        ev = evaluate_stock_signals(bars)
+        self.assertIsNotNone(ev)
+        assert ev is not None
+        flags = ev["flags"]
+        self.assertIn("high_90", flags)
+        self.assertIn("high_60", flags)
+        self.assertIn("high_30", flags)
+        tag_keys = [k for k, _ in ev["tags"]]  # type: ignore[misc]
+        self.assertIn("high_90", tag_keys)
+        self.assertNotIn("high_60", tag_keys)
+        self.assertNotIn("high_30", tag_keys)
 
     def test_detects_squeeze_breakout_vol_bull_candle_and_gap_up(self) -> None:
         base = dt.date(2026, 10, 1)

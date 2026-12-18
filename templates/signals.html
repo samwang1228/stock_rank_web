@@ -11,7 +11,9 @@
       white-space: nowrap;
       border: 1px solid transparent;
     }
+    .sig-high_90 { background: #9f1239; color: #fff; border-color: #881337; }
     .sig-high_60 { background: #fdecec; color: #b42318; border-color: #f8c7c4; }
+    .sig-high_30 { background: #fff1f2; color: #be123c; border-color: #fecdd3; }
     .sig-ma_bull { background: #fff4e5; color: #b54708; border-color: #fedf89; }
     .sig-ma_squeeze_breakout { background: #eef4ff; color: #1d4ed8; border-color: #c7d7fe; }
     .sig-vol_bull_candle { background: #fef0c7; color: #93370d; border-color: #fec84b; }
@@ -41,7 +43,7 @@
 
   {% if asof %}
     <p class="muted">
-      資料截至：{{ asof.strftime('%Y-%m-%d') }}（以近 61 個交易日 OHLCV 計算；預設依「命中訊號數 → 20日RS」排序，點擊任一表頭可重排）
+      資料截至：{{ asof.strftime('%Y-%m-%d') }}（以近 100 個交易日 OHLCV 計算；預設依「命中訊號數 → 20日RS」排序，點擊任一表頭可重排）
     </p>
   {% else %}
     <p class="muted">DB 目前沒有資料，請先按上方「更新DB」。</p>
@@ -78,7 +80,8 @@
   <div class="card">
     <strong>訊號定義與公式說明</strong>
     <ul class="muted" style="margin: 6px 0 0 18px; padding: 0; font-size: 13px;">
-      <li><strong>創60日新高／距高點≤3%</strong>：今日最高價創近 60 日新高，或收盤價距離近 60 日最高點在 3% 以內（至少需 20 日資料）。</li>
+      <li><strong>創90日新高 ／ 創60日新高 ／ 創30日新高</strong>：今日最高價創近 90／60／30 個交易日新高（標籤顯示最高層級，不重複計入訊號數；各篩選鈕皆會包含更高層級的新高股）。</li>
+      <li><strong>距高點≤3%</strong>：收盤價距離近 60 日最高點在 3% 以內（歸類於「創60日新高／距高點3%內」篩選）。</li>
       <li><strong>均線多頭排列</strong>：收盤價 &gt; MA5 &gt; MA10 &gt; MA20 &gt; MA60。</li>
       <li><strong>均線糾結突破</strong>：昨日 MA5／MA10／MA20 振幅壓縮 <code>(Max − Min) / Min &le; 3%</code>，今日收盤突破三條均線上緣、收漲且成交量 &ge; 前 20 日均量 1.2 倍。</li>
       <li><strong>帶量長紅</strong>：當日漲幅 &ge; 3%、實體紅 K <code>(收 − 開) / 開 &ge; 2%</code>，且成交量 &ge; 前 20 日均量 1.5 倍。</li>

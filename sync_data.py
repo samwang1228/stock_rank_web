@@ -26,7 +26,7 @@ def sync_last_n_trading_days(
     conn,
     *,
     end_date: dt.date | None = None,
-    keep_trading_days: int = 60,
+    keep_trading_days: int = 101,
     cache_dir: str,
     use_cache: bool = True,
     per_day_delay: float = 1.2,

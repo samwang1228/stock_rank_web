@@ -76,12 +76,12 @@ def kline():
                     name = candidates[0]["name"]
                     candidates = []
 
-            bars = get_last_n_bars_for_code(conn, code, 61) if code else []
+            bars = get_last_n_bars_for_code(conn, code, 101) if code else []
             if code and not name:
                 name = get_code_name(conn, code)
             if code:
                 inst_chart_rows = select_institution_trades_for_code(
-                    conn, code=code, days=61
+                    conn, code=code, days=101
                 )
                 institution_rows = inst_chart_rows[:10]
                 margin_rows = select_stock_margin_for_code(
@@ -91,7 +91,7 @@ def kline():
                 tdcc_rows = select_tdcc_for_code(conn, code=code, limit=10)
 
             # Best-effort OTC (TPEX) backfill when DB bars are insufficient.
-            if code and len(bars) < 61:
+            if code and len(bars) < 101:
                 row = conn.execute(
                     "SELECT market FROM bars WHERE code=? ORDER BY date DESC LIMIT 1",
                     (code,),
@@ -118,7 +118,7 @@ def kline():
                         ]
                         if extra:
                             upsert_bars_partial(conn, extra)
-                            bars = get_last_n_bars_for_code(conn, code, 61)
+                            bars = get_last_n_bars_for_code(conn, code, 101)
                             if not name:
                                 name = get_code_name(conn, code)
                     except Exception:
@@ -129,7 +129,7 @@ def kline():
 
         plot_json = build_kline_plot_json(
             bars,
-            max_display_bars=60,
+            max_display_bars=100,
             selected_indicators=selected_indicators,
             inst_chart_rows=inst_chart_rows,
             base_height=660,
@@ -179,14 +179,14 @@ def watchlist():
         for item in list_watchlist(conn):
             code = str(item["code"])
             name = str(item["name"])
-            bars = get_last_n_bars_for_code(conn, code, 61)
+            bars = get_last_n_bars_for_code(conn, code, 101)
             institution_rows = select_institution_trades_for_code(
                 conn, code=code, days=10
             )
             margin_rows = select_stock_margin_for_code(conn, code=code, days=10)
             margin_summary = summarize_margin_rows(margin_rows)
             plot_json = build_kline_plot_json(
-                bars, max_display_bars=60, base_height=600
+                bars, max_display_bars=100, base_height=600
             )
             cards.append(
                 {
