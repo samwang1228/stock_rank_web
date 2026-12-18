@@ -14,6 +14,12 @@ import pandas as pd
 from flask import Flask, jsonify, redirect, render_template, request, url_for
 
 from data.tw_sector_map import TW_SECTOR_MAP
+from indicators import (
+    calculate_bollinger_bands,
+    calculate_kd,
+    calculate_macd,
+    calculate_rsi,
+)
 from industry import industry as industry_map
 from market_data import sync_market_overview
 from monthly_revenue_exporter import MonthlyRevenueExporter
@@ -65,6 +71,14 @@ DAILY_DIRECTION_COLORS = {
     -1: "#2ca02c",
 }
 CANDLE_HOVER_INFO = "all"
+
+KLINE_INDICATOR_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("bb", "布林通道 (20, 2)"),
+    ("inst", "法人買賣超副圖"),
+    ("macd", "MACD (12, 26, 9)"),
+    ("kd", "KD (9, 3, 3)"),
+    ("rsi", "RSI (14)"),
+)
 
 STRATEGY_PRESETS: tuple[dict[str, object], ...] = (
     {
@@ -1418,12 +1432,22 @@ def create_app() -> Flask:
         """Render a stock's candlestick chart, moving averages, and trades."""
         asof = get_db_latest_date()
         query = (request.args.get("code") or "").strip()
+        allowed_inds = {key for key, _ in KLINE_INDICATOR_OPTIONS}
+        selected_indicators = [
+            ind.strip().lower()
+            for ind in request.args.getlist("ind")
+            if ind.strip().lower() in allowed_inds
+        ]
+        # Preserve unique order
+        selected_indicators = list(dict.fromkeys(selected_indicators))
+        selected_set = set(selected_indicators)
         code = ""
         name = None
         candidates: list[dict[str, str]] = []
         plot_json = None
         risk_metrics = None
         institution_rows = []
+        inst_chart_rows = []
         margin_rows = []
         margin_summary = None
         tdcc_rows = []
@@ -1449,9 +1473,10 @@ def create_app() -> Flask:
                 if code and not name:
                     name = get_code_name(conn, code)
                 if code:
-                    institution_rows = select_institution_trades_for_code(
-                        conn, code=code, days=10
+                    inst_chart_rows = select_institution_trades_for_code(
+                        conn, code=code, days=61
                     )
+                    institution_rows = inst_chart_rows[:10]
                     margin_rows = select_stock_margin_for_code(
                         conn, code=code, days=10
                     )
@@ -1533,12 +1558,28 @@ def create_app() -> Flask:
                 ma20 = ma_line(20)
                 ma60 = ma_line(60)
 
+                full_h = [b.high for b in bars]
+                full_l = [b.low for b in bars]
+                full_c = [b.close for b in bars]
+                tail_n = len(chart_bars)
+
+                extra_panels = [
+                    panel
+                    for panel in ("inst", "macd", "kd", "rsi")
+                    if panel in selected_set
+                ]
+                row_weights = [3.2, 1.0] + [1.15] * len(extra_panels)
+                total_weight = sum(row_weights)
+                row_heights = [w / total_weight for w in row_weights]
+                total_rows = len(row_weights)
+                v_spacing = min(0.04, 0.25 / max(total_rows - 1, 1))
+
                 fig = make_subplots(
-                    rows=2,
+                    rows=total_rows,
                     cols=1,
                     shared_xaxes=True,
-                    vertical_spacing=0.06,
-                    row_heights=[0.7, 0.3],
+                    vertical_spacing=v_spacing,
+                    row_heights=row_heights,
                 )
 
                 for direction, trace_name in (
@@ -1609,6 +1650,49 @@ def create_app() -> Flask:
                     col=1,
                 )
 
+                if "bb" in selected_set:
+                    bb = calculate_bollinger_bands(full_c, period=20, num_std=2.0)
+                    bb_upper = bb["upper"][-tail_n:]
+                    bb_mid = bb["mid"][-tail_n:]
+                    bb_lower = bb["lower"][-tail_n:]
+                    fig.add_trace(
+                        go.Scatter(
+                            x=x,
+                            y=bb_upper,
+                            mode="lines",
+                            name="BB上軌",
+                            line=dict(color="rgba(65,105,225,0.65)", width=1, dash="dash"),
+                        ),
+                        row=1,
+                        col=1,
+                    )
+                    fig.add_trace(
+                        go.Scatter(
+                            x=x,
+                            y=bb_lower,
+                            mode="lines",
+                            name="BB下軌",
+                            line=dict(color="rgba(65,105,225,0.65)", width=1, dash="dash"),
+                            fill="tonexty",
+                            fillcolor="rgba(65,105,225,0.08)",
+                        ),
+                        row=1,
+                        col=1,
+                    )
+                    fig.add_trace(
+                        go.Scatter(
+                            x=x,
+                            y=bb_mid,
+                            mode="lines",
+                            name="BB中軌",
+                            line=dict(color="rgba(100,100,100,0.6)", width=1, dash="dot"),
+                        ),
+                        row=1,
+                        col=1,
+                    )
+
+                fig.update_yaxes(title_text="價格", row=1, col=1)
+
                 # 量：上漲紅、下跌綠
                 colors = [
                     DAILY_DIRECTION_COLORS[direction]
@@ -1619,12 +1703,214 @@ def create_app() -> Flask:
                     row=2,
                     col=1,
                 )
+                fig.update_yaxes(title_text="成交量", row=2, col=1)
+
+                for panel_idx, panel in enumerate(extra_panels, start=3):
+                    if panel == "inst":
+                        inst_by_date = {
+                            str(r["date"]): r for r in inst_chart_rows
+                        }
+                        f_vals = []
+                        t_vals = []
+                        d_vals = []
+                        tot_vals = []
+                        for dt_val in x:
+                            rec = inst_by_date.get(dt_val.isoformat())
+                            if rec is None:
+                                f_vals.append(None)
+                                t_vals.append(None)
+                                d_vals.append(None)
+                                tot_vals.append(None)
+                            else:
+                                f_vals.append(int(rec["foreign_net"]) / 1000.0)
+                                t_vals.append(int(rec["trust_net"]) / 1000.0)
+                                d_vals.append(int(rec["dealer_net"]) / 1000.0)
+                                tot_vals.append(int(rec["total_net"]) / 1000.0)
+                        fig.add_trace(
+                            go.Bar(
+                                x=x,
+                                y=f_vals,
+                                name="外資(張)",
+                                marker_color="rgba(31,119,180,0.75)",
+                            ),
+                            row=panel_idx,
+                            col=1,
+                        )
+                        fig.add_trace(
+                            go.Bar(
+                                x=x,
+                                y=t_vals,
+                                name="投信(張)",
+                                marker_color="rgba(255,127,14,0.8)",
+                            ),
+                            row=panel_idx,
+                            col=1,
+                        )
+                        fig.add_trace(
+                            go.Bar(
+                                x=x,
+                                y=d_vals,
+                                name="自營商(張)",
+                                marker_color="rgba(148,103,189,0.75)",
+                            ),
+                            row=panel_idx,
+                            col=1,
+                        )
+                        fig.add_trace(
+                            go.Scatter(
+                                x=x,
+                                y=tot_vals,
+                                mode="lines",
+                                name="三大合計(張)",
+                                line=dict(color="#111", width=1.4),
+                            ),
+                            row=panel_idx,
+                            col=1,
+                        )
+                        fig.add_hline(
+                            y=0,
+                            line_width=1,
+                            line_color="#999",
+                            row=panel_idx,
+                            col=1,
+                        )
+                        fig.update_yaxes(
+                            title_text="法人(張)", row=panel_idx, col=1
+                        )
+                    elif panel == "macd":
+                        macd = calculate_macd(full_c, fast=12, slow=26, signal=9)
+                        dif = macd["dif"][-tail_n:]
+                        dea = macd["dea"][-tail_n:]
+                        hist = macd["hist"][-tail_n:]
+                        hist_colors = [
+                            "#d62728" if (val is not None and val >= 0) else "#2ca02c"
+                            for val in hist
+                        ]
+                        fig.add_trace(
+                            go.Bar(
+                                x=x,
+                                y=hist,
+                                name="MACD柱",
+                                marker_color=hist_colors,
+                                opacity=0.7,
+                            ),
+                            row=panel_idx,
+                            col=1,
+                        )
+                        fig.add_trace(
+                            go.Scatter(
+                                x=x,
+                                y=dif,
+                                mode="lines",
+                                name="DIF",
+                                line=dict(color="#1f77b4", width=1.4),
+                            ),
+                            row=panel_idx,
+                            col=1,
+                        )
+                        fig.add_trace(
+                            go.Scatter(
+                                x=x,
+                                y=dea,
+                                mode="lines",
+                                name="DEA",
+                                line=dict(color="#ff7f0e", width=1.4),
+                            ),
+                            row=panel_idx,
+                            col=1,
+                        )
+                        fig.add_hline(
+                            y=0,
+                            line_width=1,
+                            line_color="#999",
+                            row=panel_idx,
+                            col=1,
+                        )
+                        fig.update_yaxes(
+                            title_text="MACD", row=panel_idx, col=1
+                        )
+                    elif panel == "kd":
+                        kd = calculate_kd(full_h, full_l, full_c, period=9)
+                        k_vals = kd["k"][-tail_n:]
+                        d_vals = kd["d"][-tail_n:]
+                        fig.add_trace(
+                            go.Scatter(
+                                x=x,
+                                y=k_vals,
+                                mode="lines",
+                                name="K(9)",
+                                line=dict(color="#ff7f0e", width=1.4),
+                            ),
+                            row=panel_idx,
+                            col=1,
+                        )
+                        fig.add_trace(
+                            go.Scatter(
+                                x=x,
+                                y=d_vals,
+                                mode="lines",
+                                name="D(9)",
+                                line=dict(color="#9467bd", width=1.4),
+                            ),
+                            row=panel_idx,
+                            col=1,
+                        )
+                        for level in (20, 80):
+                            fig.add_hline(
+                                y=level,
+                                line_width=1,
+                                line_dash="dash",
+                                line_color="#aaa",
+                                row=panel_idx,
+                                col=1,
+                            )
+                        fig.update_yaxes(
+                            title_text="KD",
+                            range=[0, 100],
+                            row=panel_idx,
+                            col=1,
+                        )
+                    elif panel == "rsi":
+                        rsi = calculate_rsi(full_c, period=14)[-tail_n:]
+                        fig.add_trace(
+                            go.Scatter(
+                                x=x,
+                                y=rsi,
+                                mode="lines",
+                                name="RSI(14)",
+                                line=dict(color="#17becf", width=1.5),
+                            ),
+                            row=panel_idx,
+                            col=1,
+                        )
+                        for level in (30, 70):
+                            fig.add_hline(
+                                y=level,
+                                line_width=1,
+                                line_dash="dash",
+                                line_color="#aaa",
+                                row=panel_idx,
+                                col=1,
+                            )
+                        fig.update_yaxes(
+                            title_text="RSI",
+                            range=[0, 100],
+                            row=panel_idx,
+                            col=1,
+                        )
 
                 fig.update_layout(
                     xaxis_rangeslider_visible=False,
-                    height=700,
-                    margin=dict(l=40, r=20, t=40, b=30),
-                    legend=dict(orientation="h"),
+                    barmode="relative",
+                    height=660 + 180 * len(extra_panels),
+                    margin=dict(l=55, r=20, t=55, b=30),
+                    legend=dict(
+                        orientation="h",
+                        yanchor="bottom",
+                        y=1.01,
+                        xanchor="left",
+                        x=0,
+                    ),
                 )
 
                 plot_json = fig.to_json()
@@ -1636,6 +1922,8 @@ def create_app() -> Flask:
             code=code,
             name=name,
             candidates=candidates,
+            indicator_options=KLINE_INDICATOR_OPTIONS,
+            selected_indicators=selected_indicators,
             plot_json=plot_json,
             risk_metrics=risk_metrics,
             institution_rows=institution_rows,
