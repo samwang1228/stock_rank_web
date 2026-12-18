@@ -42,7 +42,7 @@
       <h2 style="margin-bottom:2px;">大盤</h2>
       <span class="muted">資料截至：{{ latest or '尚無資料' }}</span>
     </div>
-    <form method="post" action="{{ url_for('update_market') }}"><button type="submit">更新大盤資料</button></form>
+    <form method="post" action="{{ url_for('market.update_market') }}"><button type="submit">更新大盤資料</button></form>
   </div>
   {% if sync_state.running %}<p class="muted">大盤資料更新中，重新整理可查看進度。</p>{% endif %}
   {% if sync_state.error %}<p class="negative">部分資料無法抓取：{{ sync_state.error }}</p>{% endif %}
@@ -180,7 +180,7 @@ const breadthStocks = {
   20: {{ market_context.stocks_20|tojson }},
   60: {{ market_context.stocks_60|tojson }}
 };
-const klineUrl = {{ url_for('kline')|tojson }};
+const klineUrl = {{ url_for('stocks.kline')|tojson }};
 const configs = {
   margin: {title:'大盤融資維持率與融資', columns:[['date','日期'],['margin_maintenance','融資維持率'],['financing_balance','融資總額（億元）'],['financing_change','當日增減（億元）']]},
   institution: {title:'集中市場三大法人買賣金額', columns:[['date','日期'],['foreign_net','外資（億元）'],['trust_net','投信（億元）'],['dealer_net','自營商（億元）']]},
@@ -337,7 +337,7 @@ function renderBreadthDetails(window, sortWindow = '1', direction = 'desc') {
   }));
 }
 async function loadModal() {
-  const response = await fetch(`{{ url_for('market_data_api') }}?page=${page}`);
+  const response = await fetch(`{{ url_for('market.market_data_api') }}?page=${page}`);
   const payload = await response.json();
   document.querySelector('.pager').style.display = '';
   renderTable('#modal-table', activeKind, payload.rows);

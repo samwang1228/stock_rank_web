@@ -19,7 +19,7 @@
           <th class="num">收盤</th>
           {% for w in windows %}
             <th class="num">
-              <a class="linklike" href="{{ url_for('gainers', sort=w) }}">{{ w }}日%</a>
+              <a class="linklike" href="{{ url_for('rankings.gainers', sort=w) }}">{{ w }}日%</a>
               {% if sort_days == w %}<span class="muted">(排序)</span>{% endif %}
             </th>
           {% endfor %}
@@ -28,7 +28,7 @@
       <tbody>
         {% for r in rows %}
           <tr>
-            <td><a href="{{ url_for('kline', code=r.code) }}">{{ r.code }}</a></td>
+            <td><a href="{{ url_for('stocks.kline', code=r.code) }}">{{ r.code }}</a></td>
             <td>{{ r.name }}</td>
             <td class="num">{{ '%.2f'|format(r.close) }}</td>
             {% for w in windows %}

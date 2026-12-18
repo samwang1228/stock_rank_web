@@ -14,11 +14,11 @@
   <div class="card row">
     <span class="muted">期間：</span>
     {% for w in windows %}
-      <a href="{{ url_for('inst_rank', days=w, inst=inst) }}">{{ w }}日</a>
+      <a href="{{ url_for('rankings.inst_rank', days=w, inst=inst) }}">{{ w }}日</a>
     {% endfor %}
     <span class="muted">法人：</span>
     {% for k, label in inst_options %}
-      <a href="{{ url_for('inst_rank', days=days, inst=k) }}">{{ label }}</a>
+      <a href="{{ url_for('rankings.inst_rank', days=days, inst=k) }}">{{ label }}</a>
     {% endfor %}
     <span class="muted">（僅上市；買超以股數加總）</span>
   </div>
@@ -37,7 +37,7 @@
         {% for r in rows %}
           <tr>
             <td class="num">{{ loop.index }}</td>
-            <td><a href="{{ url_for('kline', code=r.code) }}">{{ r.code }}</a></td>
+            <td><a href="{{ url_for('stocks.kline', code=r.code) }}">{{ r.code }}</a></td>
             <td>{{ r.name }}</td>
             <td class="num">{{ '{:,}'.format(r.net) }}</td>
           </tr>

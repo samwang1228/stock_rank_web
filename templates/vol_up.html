@@ -10,7 +10,7 @@
   <div class="card row">
     <span class="muted">天數：</span>
     {% for w in windows %}
-      <a href="{{ url_for('vol_up', days=w, limit=limit) }}">{{ w }}天</a>
+      <a href="{{ url_for('rankings.vol_up', days=w, limit=limit) }}">{{ w }}天</a>
       {% if days == w %}<span class="muted">(目前)</span>{% endif %}
     {% endfor %}
   </div>
@@ -36,7 +36,7 @@
         {% for r in rows %}
           <tr>
             <td class="num">{{ loop.index }}</td>
-            <td><a href="{{ url_for('kline', code=r.code) }}">{{ r.code }}</a></td>
+            <td><a href="{{ url_for('stocks.kline', code=r.code) }}">{{ r.code }}</a></td>
             <td>{{ r.name }}</td>
             <td class="num">{{ '%.2f'|format(r.ratio) }}</td>
             <td class="num">{{ '%.2f'|format(r.pct) }}</td>

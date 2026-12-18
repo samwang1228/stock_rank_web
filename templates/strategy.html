@@ -24,7 +24,7 @@
       {% for p in presets %}
         {% set is_active = (active_preset == p.id) %}
         <a
-          href="{{ url_for('strategy', preset=p.id, **p.params) }}"
+          href="{{ url_for('strategy.strategy', preset=p.id, **p.params) }}"
           style="display: block; text-decoration: none; border: 1px solid {{ '#333' if is_active else '#ddd' }}; background: {{ '#f4f6fb' if is_active else '#fafafa' }}; border-radius: 8px; padding: 10px 12px;"
         >
           <div style="font-weight: 600; margin-bottom: 4px;">
@@ -39,7 +39,7 @@
 
   <div class="spacer"></div>
 
-  <form class="card" method="get" action="{{ url_for('strategy') }}">
+  <form class="card" method="get" action="{{ url_for('strategy.strategy') }}">
     <div class="row">
       <strong>漲幅</strong>
       <label>N天：<input type="number" name="n_days" value="{{ n_days or '' }}" placeholder="例如 5" /></label>
@@ -127,7 +127,7 @@
 
     <div class="row" style="margin-top: 12px;">
       <button type="submit">套用</button>
-      <a class="muted" href="{{ url_for('strategy') }}" style="text-decoration:none;">清空</a>
+      <a class="muted" href="{{ url_for('strategy.strategy') }}" style="text-decoration:none;">清空</a>
     </div>
   </form>
 
@@ -164,7 +164,7 @@
       <tbody>
         {% for r in rows %}
           <tr>
-            <td><a href="{{ url_for('kline', code=r.code) }}">{{ r.code }}</a></td>
+            <td><a href="{{ url_for('stocks.kline', code=r.code) }}">{{ r.code }}</a></td>
             <td>{{ r.name or '' }}</td>
             {% if used.returns %}<td class="num">{% if r.ret_pct is not none %}{{ '%.2f'|format(r.ret_pct) }}{% else %}-{% endif %}</td>{% endif %}
             {% if used.turn %}<td class="num">{% if r.turn_score is not none %}{{ '{:,.0f}'.format(r.turn_score) }}{% else %}-{% endif %}</td>{% endif %}

@@ -11,7 +11,7 @@
 
   <script>
     async function poll() {
-      const resp = await fetch('{{ url_for('sync_state_api') }}', {cache: 'no-store'});
+      const resp = await fetch('{{ url_for('sync.sync_state_api') }}', {cache: 'no-store'});
       const data = await resp.json();
 
       const parts = [];

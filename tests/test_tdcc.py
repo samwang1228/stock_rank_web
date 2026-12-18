@@ -172,7 +172,7 @@ class TdccDbAndRoutesTests(unittest.TestCase):
             fake_rows = [
                 TdccHolderRow(d3, "2330", 1010, 10000000, 55, 9000000, 90.0, 17, 6800000, 68.0),
             ]
-            with mock.patch("app.fetch_tdcc_holders", return_value=(d3, fake_rows)):
+            with mock.patch("routes.rankings.fetch_tdcc_holders", return_value=(d3, fake_rows)):
                 upd = client.post("/tdcc/update")
                 self.assertEqual(upd.status_code, 302)
                 self.assertIn("/tdcc?updated=1", upd.headers["Location"])

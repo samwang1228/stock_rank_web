@@ -84,27 +84,27 @@
   <body>
     <div class="container">
       <nav class="row card">
-        <a href="{{ url_for('market') }}">大盤</a>
-        <a href="{{ url_for('gainers') }}">漲幅排行</a>
-        <a href="{{ url_for('turnover') }}">成交值排行</a>
-        <a href="{{ url_for('vol_up') }}">量能提升</a>
-        <a href="{{ url_for('kline') }}">K線</a>
-        <a href="{{ url_for('watchlist') }}">自選股</a>
-        <a href="{{ url_for('near_ma') }}">接近MA</a>
-        <a href="{{ url_for('revenue') }}">營收</a>
-        <a href="{{ url_for('inst_rank') }}">上市法人</a>
-        <a href="{{ url_for('inst_rank_otc') }}">上櫃法人</a>
-        <a href="{{ url_for('margin_rank') }}">資券排行</a>
-        <a href="{{ url_for('tdcc') }}">大戶持股</a>
-        <a href="{{ url_for('market_cap') }}">市值排名</a>
-        <a href="{{ url_for('strategy') }}">策略</a>
-        <form class="nav-right" method="post" action="{{ url_for('update_tdcc') }}" style="margin:0;">
+        <a href="{{ url_for('market.market') }}">大盤</a>
+        <a href="{{ url_for('rankings.gainers') }}">漲幅排行</a>
+        <a href="{{ url_for('rankings.turnover') }}">成交值排行</a>
+        <a href="{{ url_for('rankings.vol_up') }}">量能提升</a>
+        <a href="{{ url_for('stocks.kline') }}">K線</a>
+        <a href="{{ url_for('stocks.watchlist') }}">自選股</a>
+        <a href="{{ url_for('rankings.near_ma') }}">接近MA</a>
+        <a href="{{ url_for('rankings.revenue') }}">營收</a>
+        <a href="{{ url_for('rankings.inst_rank') }}">上市法人</a>
+        <a href="{{ url_for('rankings.inst_rank_otc') }}">上櫃法人</a>
+        <a href="{{ url_for('rankings.margin_rank') }}">資券排行</a>
+        <a href="{{ url_for('rankings.tdcc') }}">大戶持股</a>
+        <a href="{{ url_for('rankings.market_cap') }}">市值排名</a>
+        <a href="{{ url_for('strategy.strategy') }}">策略</a>
+        <form class="nav-right" method="post" action="{{ url_for('rankings.update_tdcc') }}" style="margin:0;">
           <button type="submit">更新集保</button>
         </form>
-        <form method="post" action="{{ url_for('update_market_cap') }}" style="margin:0;">
+        <form method="post" action="{{ url_for('rankings.update_market_cap') }}" style="margin:0;">
           <button type="submit">更新市值</button>
         </form>
-        <form method="post" action="{{ url_for('sync') }}" style="margin:0;">
+        <form method="post" action="{{ url_for('sync.sync') }}" style="margin:0;">
           <button type="submit">更新DB</button>
         </form>
       </nav>

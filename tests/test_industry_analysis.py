@@ -47,7 +47,7 @@ class BuildIndustryDataTests(unittest.TestCase):
         """Build one test sector using mocked database selectors."""
         with (
             patch(
-                "app.TW_SECTOR_MAP",
+                "services.market_service.TW_SECTOR_MAP",
                 {
                     "測試產業": {
                         "description": "測試",
@@ -59,9 +59,18 @@ class BuildIndustryDataTests(unittest.TestCase):
                     }
                 },
             ),
-            patch("app.list_trading_dates", return_value=self.descending_dates),
-            patch("app.select_close_volume_for_dates", return_value=self.stock_rows),
-            patch("app.select_market_overview", return_value=index_rows),
+            patch(
+                "services.market_service.list_trading_dates",
+                return_value=self.descending_dates,
+            ),
+            patch(
+                "services.market_service.select_close_volume_for_dates",
+                return_value=self.stock_rows,
+            ),
+            patch(
+                "services.market_service.select_market_overview",
+                return_value=index_rows,
+            ),
         ):
             summary, _, _ = _build_industry_data(None)
         return summary[0]

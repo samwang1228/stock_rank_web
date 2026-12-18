@@ -10,7 +10,7 @@
     <p class="muted">DB 目前沒有資券資料，請先按上方「更新DB」或大盤頁「更新大盤資料」。</p>
   {% endif %}
 
-  <form class="row card" method="get" action="{{ url_for('margin_rank') }}">
+  <form class="row card" method="get" action="{{ url_for('rankings.margin_rank') }}">
     <label>
       類別：
       <select name="kind" style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
@@ -73,7 +73,7 @@
         {% for r in rows %}
           <tr>
             <td class="num">{{ loop.index }}</td>
-            <td><a href="{{ url_for('kline', code=r.code) }}">{{ r.code }}</a></td>
+            <td><a href="{{ url_for('stocks.kline', code=r.code) }}">{{ r.code }}</a></td>
             <td>{{ r.name }}</td>
             <td class="num">{{ '{:,}'.format(r.financing_balance if kind == 'financing' else r.securities_balance) }}</td>
             {% for w in windows %}

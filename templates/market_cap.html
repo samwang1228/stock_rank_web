@@ -37,7 +37,7 @@
         {% for r in rows %}
           <tr>
             <td class="num">{{ loop.index }}</td>
-            <td><a href="{{ url_for('kline', code=r.code) }}">{{ r.code }}</a></td>
+            <td><a href="{{ url_for('stocks.kline', code=r.code) }}">{{ r.code }}</a></td>
             <td>{{ r.name }}</td>
             <td class="num">{{ '%.2f'|format(r.close) }}</td>
             <td class="num">{{ '{:,}'.format(r.issued_shares) }}</td>

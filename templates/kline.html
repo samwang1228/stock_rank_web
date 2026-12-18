@@ -10,7 +10,7 @@
   {% else %}
     <p class="muted">DB 目前沒有資料，請先按上方「更新DB」。</p>
   {% endif %}
-  <form class="card" method="get" action="{{ url_for('kline') }}">
+  <form class="card" method="get" action="{{ url_for('stocks.kline') }}">
     <div class="row">
       <label>股票代號／名稱：
         <input id="stock-search-input" name="code" value="{{ query or code }}" placeholder="例如 2330 或 台積電" list="stock-suggestions" autocomplete="off" />
@@ -51,7 +51,7 @@
         }
         timer = setTimeout(async () => {
           try {
-            const resp = await fetch(`{{ url_for('stocks_search_api') }}?q=${encodeURIComponent(q)}`);
+            const resp = await fetch(`{{ url_for('stocks.stocks_search_api') }}?q=${encodeURIComponent(q)}`);
             if (!resp.ok) return;
             const data = await resp.json();
             datalist.innerHTML = (data.items || [])
@@ -69,7 +69,7 @@
       <p class="muted">找到多筆符合「{{ query }}」的股票，請選擇：</p>
       <div class="row">
         {% for item in candidates %}
-          <a href="{{ url_for('kline', code=item.code, ind=selected_indicators) }}">{{ item.code }} {{ item.name }}</a>
+          <a href="{{ url_for('stocks.kline', code=item.code, ind=selected_indicators) }}">{{ item.code }} {{ item.name }}</a>
         {% endfor %}
       </div>
     </div>
