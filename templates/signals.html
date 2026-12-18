@@ -1,0 +1,145 @@
+{% extends 'base.html' %}
+{% block head %}
+  <style>
+    .sig-badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      margin: 1px 2px;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .sig-high_60 { background: #fdecec; color: #b42318; border-color: #f8c7c4; }
+    .sig-ma_bull { background: #fff4e5; color: #b54708; border-color: #fedf89; }
+    .sig-ma_squeeze_breakout { background: #eef4ff; color: #1d4ed8; border-color: #c7d7fe; }
+    .sig-vol_bull_candle { background: #fef0c7; color: #93370d; border-color: #fec84b; }
+    .sig-gap_up { background: #f3e8ff; color: #6941c6; border-color: #d6bbfb; }
+    .sig-rs_strong { background: #ecfdf3; color: #027a48; border-color: #a6f4c5; }
+    .sig-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid #ddd;
+      background: #fafafa;
+      text-decoration: none;
+      font-size: 13px;
+    }
+    .sig-pill.active {
+      border-color: #222;
+      background: #eef2ff;
+      font-weight: 600;
+    }
+  </style>
+{% endblock %}
+
+{% block content %}
+  <h2>技術形態與強弱掃描</h2>
+
+  {% if asof %}
+    <p class="muted">
+      資料截至：{{ asof.strftime('%Y-%m-%d') }}（以近 61 個交易日 OHLCV 計算；預設依「命中訊號數 → 20日RS」排序，點擊任一表頭可重排）
+    </p>
+  {% else %}
+    <p class="muted">DB 目前沒有資料，請先按上方「更新DB」。</p>
+  {% endif %}
+
+  <div class="card">
+    <div class="row">
+      {% for key, label in signal_options %}
+        <a
+          class="sig-pill {% if signal == key %}active{% endif %}"
+          href="{{ url_for('rankings.signals', signal=key, min_vol=min_vol, limit=limit) }}"
+        >
+          <span>{{ label }}</span>
+          {% if key != 'all' %}
+            <span class="muted">({{ counts.get(key, 0) }})</span>
+          {% endif %}
+        </a>
+      {% endfor %}
+    </div>
+    <form class="row" method="get" action="{{ url_for('rankings.signals') }}" style="margin-top: 10px;">
+      <input type="hidden" name="signal" value="{{ signal }}" />
+      <label>最低成交量（張）：
+        <input type="number" name="min_vol" value="{{ min_vol }}" min="0" step="100" style="min-width: 100px; width: 100px;" />
+      </label>
+      <label>顯示筆數：
+        <input type="number" name="limit" value="{{ limit }}" min="10" max="2000" style="min-width: 90px; width: 90px;" />
+      </label>
+      <button type="submit">套用濾網</button>
+    </form>
+  </div>
+
+  <div class="spacer"></div>
+
+  <div class="card">
+    <strong>訊號定義與公式說明</strong>
+    <ul class="muted" style="margin: 6px 0 0 18px; padding: 0; font-size: 13px;">
+      <li><strong>創60日新高／距高點≤3%</strong>：今日最高價創近 60 日新高，或收盤價距離近 60 日最高點在 3% 以內（至少需 20 日資料）。</li>
+      <li><strong>均線多頭排列</strong>：收盤價 &gt; MA5 &gt; MA10 &gt; MA20 &gt; MA60。</li>
+      <li><strong>均線糾結突破</strong>：昨日 MA5／MA10／MA20 振幅壓縮 <code>(Max − Min) / Min &le; 3%</code>，今日收盤突破三條均線上緣、收漲且成交量 &ge; 前 20 日均量 1.2 倍。</li>
+      <li><strong>帶量長紅</strong>：當日漲幅 &ge; 3%、實體紅 K <code>(收 − 開) / 開 &ge; 2%</code>，且成交量 &ge; 前 20 日均量 1.5 倍。</li>
+      <li><strong>向上跳空缺口</strong>：今日最低價 &gt; 昨日最高價且缺口幅度 &ge; 0.5%（未回補）。</li>
+      <li><strong>20日RS（相對大盤強弱度）</strong>：個股近 20 日報酬(%) − 加權指數近 20 日報酬(%)；正值代表跑贏大盤，&ge; 5% 標記為 <code>RS強勢</code>（需先更新大盤資料）。</li>
+    </ul>
+  </div>
+
+  <div class="spacer"></div>
+
+  <div class="card table-card">
+    <table>
+      <thead>
+        <tr>
+          <th class="num">#</th>
+          <th>代號</th>
+          <th>名稱</th>
+          <th class="num">收盤</th>
+          <th class="num">當日漲跌(%)</th>
+          <th class="num">成交量(張)</th>
+          <th class="num">量比(vs20均)</th>
+          <th class="num">距60日高(%)</th>
+          <th class="num">20日報酬(%)</th>
+          <th class="num">20日RS(%)</th>
+          <th class="num">訊號數</th>
+          <th>命中訊號</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+          <tr>
+            <td class="num">{{ loop.index }}</td>
+            <td><a href="{{ url_for('stocks.kline', code=r.code) }}">{{ r.code }}</a></td>
+            <td>{{ r.name }}</td>
+            <td class="num">{{ '%.2f'|format(r.close) }}</td>
+            <td class="num {% if r.chg_pct is not none and r.chg_pct > 0 %}positive{% elif r.chg_pct is not none and r.chg_pct < 0 %}negative{% endif %}">
+              {% if r.chg_pct is not none %}{{ '%+.2f'|format(r.chg_pct) }}%{% else %}-{% endif %}
+            </td>
+            <td class="num">{{ '{:,.0f}'.format(r.volume_lots) }}</td>
+            <td class="num">{% if r.vol_ratio is not none %}{{ '%.2f'|format(r.vol_ratio) }}x{% else %}-{% endif %}</td>
+            <td class="num">{% if r.dist_high_60_pct is not none %}{{ '%+.2f'|format(r.dist_high_60_pct) }}%{% else %}-{% endif %}</td>
+            <td class="num {% if r.ret_20 is not none and r.ret_20 > 0 %}positive{% elif r.ret_20 is not none and r.ret_20 < 0 %}negative{% endif %}">
+              {% if r.ret_20 is not none %}{{ '%+.2f'|format(r.ret_20) }}%{% else %}-{% endif %}
+            </td>
+            <td class="num {% if r.rs_20 is not none and r.rs_20 > 0 %}positive{% elif r.rs_20 is not none and r.rs_20 < 0 %}negative{% endif %}">
+              {% if r.rs_20 is not none %}{{ '%+.2f'|format(r.rs_20) }}%{% else %}-{% endif %}
+            </td>
+            <td class="num">{{ r.signal_count }}</td>
+            <td>
+              {% for key, label in r.tags %}
+                <span class="sig-badge sig-{{ key }}">{{ label }}</span>
+              {% endfor %}
+            </td>
+          </tr>
+        {% endfor %}
+        {% if rows|length == 0 %}
+          <tr>
+            <td colspan="12" class="muted">（沒有符合條件的股票，可嘗試降低最低成交量濾網或先更新 DB）</td>
+          </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+{% endblock %}

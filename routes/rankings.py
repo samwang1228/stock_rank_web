@@ -14,6 +14,7 @@ from monthly_revenue_exporter import MonthlyRevenueExporter
 from routes import get_cache_dir, get_db_latest_date, get_db_path
 from services.chart_service import _ma
 from services.market_service import ReturnRow, turnover_rank, volume_up_rank
+from services.signal_service import SIGNAL_OPTIONS, scan_technical_signals
 from stock_db import (
     db_session,
     get_market_cap_meta,
@@ -135,6 +136,41 @@ def update_tdcc():
     except Exception as exc:  # noqa: BLE001
         return redirect(url_for("rankings.tdcc", error=str(exc)))
     return redirect(url_for("rankings.tdcc", updated="1"))
+
+
+@bp.get("/signals")
+def signals():
+    """Render technical pattern and relative-strength (RS) scan results."""
+    signal = (request.args.get("signal") or "all").strip().lower()
+    allowed = {k for k, _ in SIGNAL_OPTIONS}
+    if signal not in allowed:
+        signal = "all"
+    try:
+        min_vol = max(0, int(request.args.get("min_vol", "500")))
+    except ValueError:
+        min_vol = 500
+    try:
+        limit = int(request.args.get("limit", "200"))
+    except ValueError:
+        limit = 200
+    limit = max(10, min(limit, 2000))
+
+    with db_session(get_db_path()) as conn:
+        rows, asof, counts = scan_technical_signals(
+            conn, signal=signal, min_volume_lots=min_vol, limit=limit
+        )
+
+    return render_template(
+        "signals.html",
+        title="形態掃描",
+        asof=asof,
+        signal=signal,
+        signal_options=SIGNAL_OPTIONS,
+        counts=counts,
+        min_vol=min_vol,
+        limit=limit,
+        rows=rows,
+    )
 
 
 @bp.get("/margin")

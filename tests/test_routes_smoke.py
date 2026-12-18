@@ -35,6 +35,7 @@ class RoutesSmokeTests(unittest.TestCase):
                     "/turnover",
                     "/vol-up",
                     "/near-ma",
+                    "/signals",
                     "/revenue",
                     "/inst",
                     "/inst-otc",

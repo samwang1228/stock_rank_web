@@ -91,6 +91,7 @@
         <a href="{{ url_for('stocks.kline') }}">K線</a>
         <a href="{{ url_for('stocks.watchlist') }}">自選股</a>
         <a href="{{ url_for('rankings.near_ma') }}">接近MA</a>
+        <a href="{{ url_for('rankings.signals') }}">形態掃描</a>
         <a href="{{ url_for('rankings.revenue') }}">營收</a>
         <a href="{{ url_for('rankings.inst_rank') }}">上市法人</a>
         <a href="{{ url_for('rankings.inst_rank_otc') }}">上櫃法人</a>
@@ -121,7 +122,7 @@
           if (!s || s === '-' || s === '--' || s === '---' || s === 'N/A') {
             return { empty: true, num: null, str: '' };
           }
-          const cleaned = s.replace(/,/g, '').replace(/%/g, '').replace(/^\+/, '');
+          const cleaned = s.replace(/,/g, '').replace(/[%x]/gi, '').replace(/^\+/, '');
           if (/^-?\d+(\.\d+)?$/.test(cleaned)) {
             return { empty: false, num: Number(cleaned), str: s };
           }
