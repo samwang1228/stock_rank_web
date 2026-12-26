@@ -221,6 +221,105 @@ class ParseTwseMarginTradesTests(unittest.TestCase):
                 self.assertEqual(r2, ok)
                 self.assertEqual(mocked.call_count, 2)
 
+    def test_parse_taifex_openapi_foreign_net_short(self) -> None:
+        from market_data import _parse_taifex_openapi_foreign_net_short
+
+        payload = [
+            {
+                "Date": "20261224",
+                "ContractCode": "臺股期貨",
+                "Item": "外資及陸資",
+                "OpenInterest(Long)": "6071",
+                "OpenInterest(Short)": "105555",
+                "OpenInterest(Net)": "-99484",
+            },
+            {
+                "Date": "20261224",
+                "ContractCode": "小型臺指期貨",
+                "Item": "外資及陸資",
+                "OpenInterest(Long)": "100",
+                "OpenInterest(Short)": "200",
+            },
+        ]
+        parsed = _parse_taifex_openapi_foreign_net_short(payload)
+        self.assertEqual(parsed, {"2026-12-24": 99484})
+
+    def test_parse_finmind_foreign_net_short(self) -> None:
+        from market_data import _parse_finmind_foreign_net_short
+
+        payload = {
+            "msg": "success",
+            "status": 200,
+            "data": [
+                {
+                    "date": "2026-12-22",
+                    "institutional_investors": "自營商",
+                    "long_open_interest_balance_volume": 1000,
+                    "short_open_interest_balance_volume": 3000,
+                },
+                {
+                    "date": "2026-12-22",
+                    "institutional_investors": "投信",
+                    "long_open_interest_balance_volume": 100000,
+                    "short_open_interest_balance_volume": 3000,
+                },
+                {
+                    "date": "2026-12-22",
+                    "institutional_investors": "外資",
+                    "long_open_interest_balance_volume": 4000,
+                    "short_open_interest_balance_volume": 109166,
+                },
+                {
+                    "date": "2026-12-23",
+                    "institutional_investors": "外資及陸資",
+                    "long_open_interest_balance_volume": 5000,
+                    "short_open_interest_balance_volume": 103603,
+                },
+            ],
+        }
+        parsed = _parse_finmind_foreign_net_short(payload)
+        self.assertEqual(
+            parsed,
+            {"2026-12-22": 105166, "2026-12-23": 98603},
+        )
+        self.assertEqual(_parse_finmind_foreign_net_short([]), {})
+
+    def test_recompute_futures_short_changes(self) -> None:
+        from market_data import _recompute_futures_short_changes
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "fut.db")
+            with db_session(db_path) as conn:
+                for day_s, total in (
+                    ("2026-12-21", 107488),
+                    ("2026-12-22", 105166),
+                    ("2026-12-23", 98603),
+                    ("2026-12-24", 99484),
+                ):
+                    upsert_market_overview(
+                        conn,
+                        {
+                            "date": day_s,
+                            "index_close": 38000.0,
+                            "futures_short_total": total,
+                            "fetched_at": "2026-12-26T12:00:00+00:00",
+                            "source_status": "",
+                        },
+                    )
+                _recompute_futures_short_changes(conn)
+                rows = conn.execute(
+                    "SELECT date, futures_short_change FROM market_overview ORDER BY date ASC"
+                ).fetchall()
+                self.assertEqual(
+                    [(r["date"], r["futures_short_change"]) for r in rows],
+                    [
+                        ("2026-12-21", None),
+                        ("2026-12-22", -2322),
+                        ("2026-12-23", -6563),
+                        ("2026-12-24", 881),
+                    ],
+                )
+
 
 class StockMarginDbTests(unittest.TestCase):
     """Verify stock_margin persistence and strategy query helpers."""

@@ -13,6 +13,7 @@ import pandas as pd
 
 from stock_db import upsert_market_overview, upsert_stock_margin
 from tw_market_data import (
+    _fetch_json_any,
     _load_or_fetch_json_any,
     _mem_cache_get,
     _mem_cache_set,
@@ -29,6 +30,8 @@ TWSE_MARGIN_URL = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN?respons
 TWSE_INST_URL = "https://www.twse.com.tw/rwd/zh/fund/T86?response=json&date={date}&selectType=ALLBUT0999"
 YAHOO_INDEX_URL = "https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?period1={start}&period2={end}&interval=1d&events=history"
 TAIFEX_FUTURES_URL = "https://www.taifex.com.tw/cht/3/futContractsDate"
+TAIFEX_OPENAPI_FUTURES_URL = "https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
+FINMIND_FUTURES_URL = "https://api.finmindtrade.com/api/v4/data?dataset=TaiwanFuturesInstitutionalInvestors&data_id=TX&start_date={start}&end_date={end}"
 YAHOO_INSTITUTIONAL_URL = "https://tw.stock.yahoo.com/institutional-trading"
 
 
@@ -49,6 +52,94 @@ def _integer(value: Any) -> int | None:
     """Parse a market-data value as a rounded integer."""
     value_f = _number(value)
     return None if value_f is None else int(round(value_f))
+
+
+def _parse_taifex_openapi_foreign_net_short(payload: Any) -> dict[str, int]:
+    """Parse TAIFEX OpenAPI institutional futures rows into {date: short_oi - long_oi}."""
+    if not isinstance(payload, list):
+        return {}
+    result: dict[str, int] = {}
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        contract = str(item.get("ContractCode") or "").strip()
+        trader = str(item.get("Item") or "").strip()
+        if contract != "臺股期貨" or trader not in {"外資", "外資及陸資"}:
+            continue
+        raw_date = str(item.get("Date") or "").strip()
+        if len(raw_date) == 8 and raw_date.isdigit():
+            date_s = f"{raw_date[:4]}-{raw_date[4:6]}-{raw_date[6:8]}"
+        elif len(raw_date) >= 10:
+            date_s = raw_date[:10].replace("/", "-")
+        else:
+            continue
+        long_oi = _integer(item.get("OpenInterest(Long)"))
+        short_oi = _integer(item.get("OpenInterest(Short)"))
+        if long_oi is not None and short_oi is not None:
+            result[date_s] = short_oi - long_oi
+        else:
+            net_oi = _integer(item.get("OpenInterest(Net)"))
+            if net_oi is not None:
+                result[date_s] = -net_oi
+    return result
+
+
+def _fetch_taifex_openapi_foreign_net_short() -> dict[str, int]:
+    """Fetch latest foreign TX futures net short OI from TAIFEX OpenAPI."""
+    payload = _fetch_json_any(TAIFEX_OPENAPI_FUTURES_URL)
+    return _parse_taifex_openapi_foreign_net_short(payload)
+
+
+def _parse_finmind_foreign_net_short(payload: Any) -> dict[str, int]:
+    """Parse FinMind TaiwanFuturesInstitutionalInvestors TX foreign net short OI."""
+    if not isinstance(payload, dict):
+        return {}
+    rows = payload.get("data")
+    if not isinstance(rows, list):
+        return {}
+    result: dict[str, int] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        trader = str(item.get("institutional_investors") or "").strip()
+        if trader not in {"外資", "外資及陸資"}:
+            continue
+        date_s = str(item.get("date") or "").strip()[:10]
+        if not date_s:
+            continue
+        long_oi = _integer(item.get("long_open_interest_balance_volume"))
+        short_oi = _integer(item.get("short_open_interest_balance_volume"))
+        if long_oi is not None and short_oi is not None:
+            result[date_s] = short_oi - long_oi
+    return result
+
+
+def _fetch_finmind_foreign_net_short(
+    start_date: dt.date, end_date: dt.date
+) -> dict[str, int]:
+    """Fetch historical foreign TX futures net short OI from FinMind free API."""
+    url = FINMIND_FUTURES_URL.format(
+        start=start_date.isoformat(), end=end_date.isoformat()
+    )
+    payload = _fetch_json_any(url)
+    return _parse_finmind_foreign_net_short(payload)
+
+
+def _recompute_futures_short_changes(conn: Any) -> None:
+    """Recompute futures_short_change across all stored non-null rows."""
+    futures_rows = conn.execute(
+        "SELECT date, futures_short_total FROM market_overview WHERE futures_short_total IS NOT NULL ORDER BY date ASC"
+    ).fetchall()
+    previous: int | None = None
+    with conn:
+        for futures_row in futures_rows:
+            current_value = int(futures_row["futures_short_total"])
+            change = None if previous is None else current_value - previous
+            conn.execute(
+                "UPDATE market_overview SET futures_short_change=? WHERE date=?",
+                (change, futures_row["date"]),
+            )
+            previous = current_value
 
 
 def _fetch_taifex_foreign_net_short(
@@ -455,6 +546,34 @@ def sync_market_overview(
         json.JSONDecodeError,
     ) as exc:
         errors.append(f"Yahoo 法人金額 {exc}")
+
+    # 外資台指期未平倉：以 FinMind 免費歷史 API 補齊多日，再以 TAIFEX 官方 OpenAPI 覆蓋最新交易日。
+    taifex_futures: dict[str, int] = {}
+    futures_errors: list[str] = []
+    try:
+        taifex_futures.update(_fetch_finmind_foreign_net_short(start, end_date))
+    except (
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+        KeyError,
+        json.JSONDecodeError,
+    ) as exc:
+        futures_errors.append(f"FinMind {exc}")
+    try:
+        taifex_futures.update(_fetch_taifex_openapi_foreign_net_short())
+    except (
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+        KeyError,
+        json.JSONDecodeError,
+    ) as exc:
+        futures_errors.append(f"TAIFEX OpenAPI {exc}")
+    if not taifex_futures and futures_errors:
+        errors.append(f"外資台指期淨空單 {' / '.join(futures_errors)}")
     yahoo_rows: dict[str, dict[str, float | int | None]] = {}
     try:
         payload = _load_or_fetch_json_any(
@@ -598,14 +717,17 @@ def sync_market_overview(
             ) as exc:
                 errors.append(f"{current}: 融資維持率 {exc}")
 
-            try:
-                row["futures_short_total"] = _fetch_taifex_foreign_net_short(
-                    cache_dir, current
-                )
-            except (OSError, RuntimeError, ValueError, IndexError) as exc:
-                errors.append(f"{current}: 外資台指期淨空單 {exc}")
+            futures_val = taifex_futures.get(current.isoformat())
+            if futures_val is not None:
+                row["futures_short_total"] = futures_val
 
-        # TAIFEX 的 HTML/下載端點格式不穩定，先保留欄位並明確記錄未提供。
+        # 若 DB 已有舊值，upsert 會用 COALESCE 保留；source_status 只標記「合併後仍缺漏」的欄位。
+        existing = conn.execute(
+            "SELECT futures_short_total, financing_change_00631l, securities_change_00631l, "
+            "financing_change_0050, securities_change_0050 "
+            "FROM market_overview WHERE date=?",
+            (current.isoformat(),),
+        ).fetchone()
         missing = [
             label
             for label, field in (
@@ -616,10 +738,15 @@ def sync_market_overview(
                 ("0050融券", "securities_change_0050"),
             )
             if row.get(field) is None
+            and (existing is None or existing[field] is None)
         ]
         row["source_status"] = "；".join(missing)
         upsert_market_overview(conn, row)
         saved_count += 1
+        if saved_count <= recent_days and row.get("futures_short_total") is not None:
+            _recompute_futures_short_changes(conn)
+        elif saved_count == recent_days:
+            _recompute_futures_short_changes(conn)
         if saved_count >= calendar_days:
             break
         if on_log:
@@ -628,20 +755,7 @@ def sync_market_overview(
             )
         time.sleep(0.15)
 
-    # Once the requested dates are present, compute current minus prior-day changes.
-    futures_rows = conn.execute(
-        "SELECT date, futures_short_total FROM market_overview WHERE futures_short_total IS NOT NULL ORDER BY date ASC"
-    ).fetchall()
-    previous = None
-    with conn:
-        for futures_row in futures_rows:
-            current_value = int(futures_row["futures_short_total"])
-            change = None if previous is None else current_value - previous
-            conn.execute(
-                "UPDATE market_overview SET futures_short_change=? WHERE date=?",
-                (change, futures_row["date"]),
-            )
-            previous = current_value
+    _recompute_futures_short_changes(conn)
 
     latest = None
     rows = conn.execute(
