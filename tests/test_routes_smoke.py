@@ -46,6 +46,7 @@ class RoutesSmokeTests(unittest.TestCase):
                     "/watchlist",
                     "/api/stocks/search?q=2330",
                     "/strategy",
+                    "/backtest",
                     "/sync/status",
                     "/sync/state",
                 ]

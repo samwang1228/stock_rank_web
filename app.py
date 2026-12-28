@@ -6,6 +6,7 @@ import os
 
 from flask import Flask
 
+from routes.backtest import bp as backtest_bp
 from routes.market import bp as market_bp
 from routes.rankings import bp as rankings_bp
 from routes.stocks import bp as stocks_bp
@@ -72,6 +73,7 @@ def create_app() -> Flask:
     app.register_blueprint(stocks_bp)
     app.register_blueprint(rankings_bp)
     app.register_blueprint(strategy_bp)
+    app.register_blueprint(backtest_bp)
     app.register_blueprint(sync_bp)
     return app
 

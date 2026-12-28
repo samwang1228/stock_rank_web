@@ -1,0 +1,306 @@
+{% extends 'base.html' %}
+{% block content %}
+  <h2>策略與形態歷史回測</h2>
+  <p class="muted">
+    直接以本地 SQLite 歷史資料模擬（零新爬蟲、零磁碟寫入）。進場採 <strong>T+1 次一交易日開盤價</strong>，避免未來函數。
+  </p>
+
+  <form class="card" method="get" action="{{ url_for('backtest.backtest') }}">
+    <input type="hidden" name="submitted" value="1" />
+
+    <div class="row">
+      <label>
+        <strong>回測對象：</strong>
+        <select name="target" required style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px; min-width:300px;">
+          <option value="">-- 請選擇形態訊號或籌碼策略 --</option>
+          {% for group_name, items in grouped_targets %}
+            <optgroup label="{{ group_name }}">
+              {% for item in items %}
+                <option value="{{ item.id }}" {% if target == item.id %}selected{% endif %}>{{ item.label }}</option>
+              {% endfor %}
+            </optgroup>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+
+    <div class="row" style="margin-top: 10px;">
+      <strong>出場模式：</strong>
+      <label style="cursor:pointer;">
+        <input type="radio" name="mode" value="fixed" {% if mode == 'fixed' %}checked{% endif %} style="min-width:auto; width:auto;" />
+        模式 A：固定持有到期（5 / 10 / 20 日對照）
+      </label>
+      <label style="cursor:pointer;">
+        <input type="radio" name="mode" value="sl_tp" {% if mode == 'sl_tp' %}checked{% endif %} style="min-width:auto; width:auto;" />
+        模式 B：停損／停利風控出場
+      </label>
+    </div>
+
+    <div class="row" id="mode-a-options" style="margin-top: 10px; {% if mode != 'fixed' %}display:none;{% endif %}">
+      <label>
+        明細與盤勢統計天期：
+        <select name="hold_days" id="hold-days-fixed" {% if mode != 'fixed' %}disabled{% endif %} style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
+          {% for h in fixed_horizons %}
+            <option value="{{ h }}" {% if hold_days == h %}selected{% endif %}>{{ h }} 個交易日</option>
+          {% endfor %}
+        </select>
+      </label>
+      <span class="muted">（總表會同時呈現 5 / 10 / 20 日績效對照）</span>
+    </div>
+
+    <div class="row" id="mode-b-options" style="margin-top: 10px; {% if mode != 'sl_tp' %}display:none;{% endif %}">
+      <label>
+        最長持有天數：
+        <select name="hold_days" id="hold-days-sltp" {% if mode != 'sl_tp' %}disabled{% endif %} style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
+          {% for h in sl_tp_horizons %}
+            <option value="{{ h }}" {% if hold_days == h %}selected{% endif %}>{{ h }} 個交易日</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        停損（%）：
+        <input type="number" step="0.5" min="0" name="stop_loss" value="{{ stop_loss if stop_loss is not none else '' }}" placeholder="留空停用" style="min-width:95px; width:95px;" />
+      </label>
+      <label>
+        停利（%）：
+        <input type="number" step="0.5" min="0" name="take_profit" value="{{ take_profit if take_profit is not none else '' }}" placeholder="留空停用" style="min-width:95px; width:95px;" />
+      </label>
+      <span class="muted">（同日同時觸及停損與停利時，保守以先停損計）</span>
+    </div>
+
+    <div class="row" style="margin-top: 10px;">
+      <label>
+        最低成交量（張）：
+        <input type="number" min="0" step="100" name="min_vol" value="{{ min_vol }}" style="min-width:95px; width:95px;" />
+      </label>
+      <label style="cursor:pointer;">
+        <input type="checkbox" name="cost" value="1" {% if include_cost %}checked{% endif %} style="min-width:auto; width:auto;" />
+        扣除台股稅費
+      </label>
+      <label>
+        手續費折數：
+        <input type="number" step="0.05" min="0.05" max="1" name="fee_discount" value="{{ fee_discount }}" style="min-width:85px; width:85px;" />
+      </label>
+      <label style="cursor:pointer;">
+        <input type="checkbox" name="skip_limit_up" value="1" {% if skip_limit_up %}checked{% endif %} style="min-width:auto; width:auto;" />
+        跳過開盤一字漲停
+      </label>
+      <label style="cursor:pointer;">
+        <input type="checkbox" name="dedupe" value="1" {% if dedupe %}checked{% endif %} style="min-width:auto; width:auto;" />
+        持有期內不重複進場
+      </label>
+    </div>
+
+    <div class="row" style="margin-top: 12px;">
+      <button type="submit">執行回測</button>
+      <a class="muted" href="{{ url_for('backtest.backtest') }}" style="text-decoration:none;">重設</a>
+    </div>
+  </form>
+
+  <div class="spacer"></div>
+
+  <div class="card">
+    <strong>回測規則說明</strong>
+    <ul class="muted" style="margin: 6px 0 0 18px; padding: 0; font-size: 13px;">
+      <li><strong>買進規則</strong>：訊號於收盤後確認（<code>T</code> 日），統一以次一交易日（<code>T+1</code>）<strong>開盤價</strong>買進；若開啟「跳過開盤一字漲停」，<code>open = high = low</code> 且跳空 &ge; 9.5% 會直接略過。</li>
+      <li><strong>模式 A（固定持有）</strong>：進場後分別於第 5、10、20 個交易日<strong>收盤價</strong>賣出，完整保留視窗內有完整未來資料的交易。</li>
+      <li><strong>模式 B（停損／停利）</strong>：每日依高低點檢查；開盤跳空跌破／漲破以<strong>開盤價</strong>成交，盤中觸及則以停損／停利價成交。若同日兩者皆觸及，保守計為先停損；到期未觸及則以收盤價平倉。</li>
+      <li><strong>交易成本</strong>：開啟時扣除買進手續費（<code>0.1425% × 折數</code>）與賣出手續費＋證交稅（<code>0.3%</code>）。</li>
+      <li><strong>MAE（最大浮虧）</strong>：持有期間內最低價相較進場價的最大跌幅（<code>&le; 0%</code>），可用來評估停損設多少較合理。</li>
+    </ul>
+  </div>
+
+  {% if result %}
+    <div class="spacer"></div>
+    <p class="muted">
+      對象：<strong>{{ result.target_label }}</strong>｜
+      DB 區間：{{ result.date_start or '無資料' }} ～ {{ result.date_end or '無資料' }}（共 {{ result.total_days }} 個交易日）｜
+      跳過一字漲停：{{ result.skipped_limit_up }} 筆｜
+      計算耗時：{{ '%.0f'|format(result.elapsed_ms) }} ms
+    </p>
+
+    {% if result.mode == 'fixed' %}
+      <div class="card table-card">
+        <h3 style="margin:0 0 8px;">模式 A：持有 5 / 10 / 20 日績效對照</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>持有天期</th>
+              <th class="num">交易筆數</th>
+              <th class="num">勝率(%)</th>
+              <th class="num">平均報酬(%)</th>
+              <th class="num">中位數報酬(%)</th>
+              <th class="num">盈虧比</th>
+              <th class="num">最大單筆獲利(%)</th>
+              <th class="num">最大單筆虧損(%)</th>
+              <th class="num">平均最大浮虧 MAE(%)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in result.horizon_summaries %}
+              <tr {% if row.horizon == result.hold_days %}style="background:#f4f6fb; font-weight:600;"{% endif %}>
+                <td>{{ row.horizon }} 日{% if row.horizon == result.hold_days %}（目前明細）{% endif %}</td>
+                <td class="num">{{ row.count }}</td>
+                <td class="num">{% if row.win_rate is not none %}{{ '%.1f'|format(row.win_rate) }}%{% else %}-{% endif %}</td>
+                <td class="num {% if row.avg_return is not none and row.avg_return > 0 %}positive{% elif row.avg_return is not none and row.avg_return < 0 %}negative{% endif %}">{% if row.avg_return is not none %}{{ '%+.2f'|format(row.avg_return) }}%{% else %}-{% endif %}</td>
+                <td class="num {% if row.median_return is not none and row.median_return > 0 %}positive{% elif row.median_return is not none and row.median_return < 0 %}negative{% endif %}">{% if row.median_return is not none %}{{ '%+.2f'|format(row.median_return) }}%{% else %}-{% endif %}</td>
+                <td class="num">{% if row.payoff_ratio is not none %}{{ '%.2f'|format(row.payoff_ratio) }}{% else %}-{% endif %}</td>
+                <td class="num positive">{% if row.max_gain is not none %}{{ '%+.2f'|format(row.max_gain) }}%{% else %}-{% endif %}</td>
+                <td class="num negative">{% if row.max_loss is not none %}{{ '%+.2f'|format(row.max_loss) }}%{% else %}-{% endif %}</td>
+                <td class="num negative">{% if row.avg_mae is not none %}{{ '%.2f'|format(row.avg_mae) }}%{% else %}-{% endif %}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      {% set s = result.summary %}
+      <div class="card table-card">
+        <h3 style="margin:0 0 8px;">
+          模式 B：停損／停利整體績效（最長 {{ result.hold_days }} 日｜
+          停損 {% if stop_loss is not none %}-{{ stop_loss }}%{% else %}無{% endif %}｜
+          停利 {% if take_profit is not none %}+{{ take_profit }}%{% else %}無{% endif %}）
+        </h3>
+        <table>
+          <thead>
+            <tr>
+              <th class="num">交易筆數</th>
+              <th class="num">勝率(%)</th>
+              <th class="num">平均報酬(%)</th>
+              <th class="num">中位數報酬(%)</th>
+              <th class="num">盈虧比</th>
+              <th class="num">平均持有(日)</th>
+              <th class="num">最大單筆獲利(%)</th>
+              <th class="num">最大單筆虧損(%)</th>
+              <th class="num">平均最大浮虧 MAE(%)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="num">{{ s.count }}</td>
+              <td class="num">{% if s.win_rate is not none %}{{ '%.1f'|format(s.win_rate) }}%{% else %}-{% endif %}</td>
+              <td class="num {% if s.avg_return is not none and s.avg_return > 0 %}positive{% elif s.avg_return is not none and s.avg_return < 0 %}negative{% endif %}">{% if s.avg_return is not none %}{{ '%+.2f'|format(s.avg_return) }}%{% else %}-{% endif %}</td>
+              <td class="num {% if s.median_return is not none and s.median_return > 0 %}positive{% elif s.median_return is not none and s.median_return < 0 %}negative{% endif %}">{% if s.median_return is not none %}{{ '%+.2f'|format(s.median_return) }}%{% else %}-{% endif %}</td>
+              <td class="num">{% if s.payoff_ratio is not none %}{{ '%.2f'|format(s.payoff_ratio) }}{% else %}-{% endif %}</td>
+              <td class="num">{% if s.avg_hold_days is not none %}{{ '%.1f'|format(s.avg_hold_days) }}{% else %}-{% endif %}</td>
+              <td class="num positive">{% if s.max_gain is not none %}{{ '%+.2f'|format(s.max_gain) }}%{% else %}-{% endif %}</td>
+              <td class="num negative">{% if s.max_loss is not none %}{{ '%+.2f'|format(s.max_loss) }}%{% else %}-{% endif %}</td>
+              <td class="num negative">{% if s.avg_mae is not none %}{{ '%.2f'|format(s.avg_mae) }}%{% else %}-{% endif %}</td>
+            </tr>
+          </tbody>
+        </table>
+        {% if s.exit_counts %}
+          <p class="muted" style="margin-top:8px;">
+            出場分布：
+            {% for reason, cnt in s.exit_counts.items() %}
+              <strong>{{ reason }}</strong> {{ cnt }} 筆（{{ '%.1f'|format(cnt / s.count * 100) }}%）{% if not loop.last %}｜{% endif %}
+            {% endfor %}
+          </p>
+        {% endif %}
+      </div>
+    {% endif %}
+
+    <div class="spacer"></div>
+
+    <div class="card table-card">
+      <h3 style="margin:0 0 8px;">依訊號日大盤狀態分組統計</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>大盤狀態</th>
+            <th class="num">交易筆數</th>
+            <th class="num">勝率(%)</th>
+            <th class="num">平均報酬(%)</th>
+            <th class="num">中位數報酬(%)</th>
+            <th class="num">盈虧比</th>
+            <th class="num">最大單筆虧損(%)</th>
+            <th class="num">平均最大浮虧 MAE(%)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in result.regime_rows %}
+            <tr>
+              <td>{{ row.regime_label }}</td>
+              <td class="num">{{ row.count }}</td>
+              <td class="num">{% if row.win_rate is not none %}{{ '%.1f'|format(row.win_rate) }}%{% else %}-{% endif %}</td>
+              <td class="num {% if row.avg_return is not none and row.avg_return > 0 %}positive{% elif row.avg_return is not none and row.avg_return < 0 %}negative{% endif %}">{% if row.avg_return is not none %}{{ '%+.2f'|format(row.avg_return) }}%{% else %}-{% endif %}</td>
+              <td class="num {% if row.median_return is not none and row.median_return > 0 %}positive{% elif row.median_return is not none and row.median_return < 0 %}negative{% endif %}">{% if row.median_return is not none %}{{ '%+.2f'|format(row.median_return) }}%{% else %}-{% endif %}</td>
+              <td class="num">{% if row.payoff_ratio is not none %}{{ '%.2f'|format(row.payoff_ratio) }}{% else %}-{% endif %}</td>
+              <td class="num negative">{% if row.max_loss is not none %}{{ '%+.2f'|format(row.max_loss) }}%{% else %}-{% endif %}</td>
+              <td class="num negative">{% if row.avg_mae is not none %}{{ '%.2f'|format(row.avg_mae) }}%{% else %}-{% endif %}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="spacer"></div>
+
+    <div class="card table-card">
+      <h3 style="margin:0 0 8px;">
+        模擬交易明細（共 {{ result.total_trade_count }} 筆{% if result.total_trade_count > result.trades|length %}，顯示最新 {{ result.trades|length }} 筆{% endif %}）
+      </h3>
+      <table>
+        <thead>
+          <tr>
+            <th>代號</th>
+            <th>名稱</th>
+            <th>盤勢</th>
+            <th>訊號日</th>
+            <th>進場日</th>
+            <th class="num">進場價</th>
+            <th>出場日</th>
+            <th class="num">出場價</th>
+            <th class="num">持有(日)</th>
+            <th>出場原因</th>
+            <th class="num">報酬(%)</th>
+            <th class="num">最大浮虧(%)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for t in result.trades %}
+            <tr>
+              <td><a href="{{ url_for('stocks.kline', code=t.code) }}">{{ t.code }}</a></td>
+              <td>{{ t.name }}</td>
+              <td>{{ t.regime_label }}</td>
+              <td>{{ t.signal_date }}</td>
+              <td>{{ t.entry_date }}</td>
+              <td class="num">{{ '%.2f'|format(t.entry_price) }}</td>
+              <td>{{ t.exit_date }}</td>
+              <td class="num">{{ '%.2f'|format(t.exit_price) }}</td>
+              <td class="num">{{ t.hold_days }}</td>
+              <td>{{ t.exit_reason }}</td>
+              <td class="num {% if t.return_pct > 0 %}positive{% elif t.return_pct < 0 %}negative{% endif %}">{{ '%+.2f'|format(t.return_pct) }}%</td>
+              <td class="num negative">{{ '%.2f'|format(t.mae_pct) }}%</td>
+            </tr>
+          {% endfor %}
+          {% if result.trades|length == 0 %}
+            <tr><td colspan="12" class="muted">（此區間內沒有符合條件的完整模擬交易）</td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+{% endblock %}
+
+{% block scripts %}
+  <script>
+    (function () {
+      const radios = document.querySelectorAll('input[name="mode"]');
+      const boxA = document.getElementById('mode-a-options');
+      const boxB = document.getElementById('mode-b-options');
+      const selA = document.getElementById('hold-days-fixed');
+      const selB = document.getElementById('hold-days-sltp');
+      function syncMode() {
+        const checked = document.querySelector('input[name="mode"]:checked');
+        const isSlTp = checked && checked.value === 'sl_tp';
+        if (boxA) boxA.style.display = isSlTp ? 'none' : '';
+        if (boxB) boxB.style.display = isSlTp ? '' : 'none';
+        if (selA) selA.disabled = isSlTp;
+        if (selB) selB.disabled = !isSlTp;
+      }
+      radios.forEach(r => r.addEventListener('change', syncMode));
+      syncMode();
+    })();
+  </script>
+{% endblock %}
