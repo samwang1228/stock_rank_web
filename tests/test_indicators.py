@@ -253,5 +253,242 @@ class StrategyKdFilterTests(unittest.TestCase):
                     os.environ["STOCK_DB_PATH"] = old_db
 
 
+class StrategyMacdCrossTests(unittest.TestCase):
+    """Verify /strategy MACD(12,26,9) golden/death cross checkboxes and KD+MACD presets."""
+
+    @staticmethod
+    def _build_kd_high_golden_cross() -> list[tuple[float, float, float]]:
+        """Return (high, low, close) bars ending on a MACD golden cross with K>80 & D>80."""
+        closes = (
+            [100.0] * 20
+            + [100.0 + i * 1.0 for i in range(18)]
+            + [117.0 - i * 0.8 for i in range(1, 15)]
+        )
+        for _ in range(40):
+            closes.append(closes[-1] + 0.6)
+            if len(closes) >= 35:
+                macd = calculate_macd(closes, fast=12, slow=26, signal=9)
+                dif, dea = macd["dif"], macd["dea"]
+                if (
+                    dif[-2] is not None
+                    and dea[-2] is not None
+                    and dif[-1] is not None
+                    and dea[-1] is not None
+                    and dif[-2] <= dea[-2]
+                    and dif[-1] > dea[-1]
+                ):
+                    highs = [c for c in closes]
+                    lows = [c - 2.0 for c in closes]
+                    kd = calculate_kd(highs, lows, closes, period=9)
+                    if (
+                        kd["k"][-1] is not None
+                        and kd["d"][-1] is not None
+                        and kd["k"][-1] > 80.0
+                        and kd["d"][-1] > 80.0
+                    ):
+                        return list(zip(highs, lows, closes, strict=True))
+        raise AssertionError("Failed to construct KD>80 + MACD golden cross series")
+
+    @staticmethod
+    def _build_kd_low_golden_cross() -> list[tuple[float, float, float]]:
+        """Return (high, low, close) bars ending on a MACD golden cross with K<20 & D<20."""
+        closes = [200.0] * 25
+        for _ in range(12):
+            closes.append(closes[-1] - 6.0)
+        for _ in range(50):
+            closes.append(closes[-1])
+            if len(closes) >= 35:
+                macd = calculate_macd(closes, fast=12, slow=26, signal=9)
+                dif, dea = macd["dif"], macd["dea"]
+                if (
+                    dif[-2] is not None
+                    and dea[-2] is not None
+                    and dif[-1] is not None
+                    and dea[-1] is not None
+                    and dif[-2] <= dea[-2]
+                    and dif[-1] > dea[-1]
+                ):
+                    # Highs above close keep RSV near 0 during flat stabilization so KD stays < 20
+                    highs = [c + 10.0 for c in closes]
+                    lows = [c for c in closes]
+                    kd = calculate_kd(highs, lows, closes, period=9)
+                    if (
+                        kd["k"][-1] is not None
+                        and kd["d"][-1] is not None
+                        and kd["k"][-1] < 20.0
+                        and kd["d"][-1] < 20.0
+                    ):
+                        return list(zip(highs, lows, closes, strict=True))
+        raise AssertionError("Failed to construct KD<20 + MACD golden cross series")
+
+    @staticmethod
+    def _build_death_cross() -> list[tuple[float, float, float]]:
+        """Return (high, low, close) bars ending on a MACD death cross."""
+        closes = [100.0] * 20 + [100.0 + i * 1.5 for i in range(20)]
+        for _ in range(30):
+            closes.append(closes[-1] - 2.0)
+            if len(closes) >= 35:
+                macd = calculate_macd(closes, fast=12, slow=26, signal=9)
+                dif, dea = macd["dif"], macd["dea"]
+                if (
+                    dif[-2] is not None
+                    and dea[-2] is not None
+                    and dif[-1] is not None
+                    and dea[-1] is not None
+                    and dif[-2] >= dea[-2]
+                    and dif[-1] < dea[-1]
+                ):
+                    highs = [c + 2.0 for c in closes]
+                    lows = [c for c in closes]
+                    return list(zip(highs, lows, closes, strict=True))
+        raise AssertionError("Failed to construct MACD death cross series")
+
+    def _build_temp_db(self, db_path: str) -> None:
+        from stock_db import db_session, upsert_bars
+        from tw_market_data import DailyBar
+
+        now = dt.datetime.now(dt.timezone.utc)
+        s_high = self._build_kd_high_golden_cross()
+        s_low = self._build_kd_low_golden_cross()
+        s_death = self._build_death_cross()
+
+        max_len = max(len(s_high), len(s_low), len(s_death), 45)
+        base = dt.date(2026, 9, 1)
+        dates = [base + dt.timedelta(days=i) for i in range(max_len)]
+
+        def _pad(series: list[tuple[float, float, float]]) -> list[tuple[float, float, float]]:
+            pad_len = max_len - len(series)
+            if pad_len <= 0:
+                return series
+            h0, l0, c0 = series[0]
+            return [(h0, l0, c0)] * pad_len + series
+
+        s_high_p = _pad(s_high)
+        s_low_p = _pad(s_low)
+        s_death_p = _pad(s_death)
+
+        # Re-verify padded series still satisfy target conditions on the final bar
+        for label, s_chk, kd_check in (
+            ("2101", s_high_p, lambda k, d: k > 80.0 and d > 80.0),
+            ("2102", s_low_p, lambda k, d: k < 20.0 and d < 20.0),
+        ):
+            hs, ls, cs = zip(*s_chk, strict=True)
+            m = calculate_macd(cs, fast=12, slow=26, signal=9)
+            kd = calculate_kd(hs, ls, cs, period=9)
+            self.assertLessEqual(float(m["dif"][-2]), float(m["dea"][-2]), label)
+            self.assertGreater(float(m["dif"][-1]), float(m["dea"][-1]), label)
+            self.assertTrue(kd_check(float(kd["k"][-1]), float(kd["d"][-1])), label)
+
+        _, _, cs_death = zip(*s_death_p, strict=True)
+        m_d = calculate_macd(cs_death, fast=12, slow=26, signal=9)
+        self.assertGreaterEqual(float(m_d["dif"][-2]), float(m_d["dea"][-2]))
+        self.assertLess(float(m_d["dif"][-1]), float(m_d["dea"][-1]))
+
+        with db_session(db_path) as conn:
+            for i, d in enumerate(dates):
+                h1, l1, c1 = s_high_p[i]
+                h2, l2, c2 = s_low_p[i]
+                h3, l3, c3 = s_death_p[i]
+                bars: list[DailyBar] = [
+                    DailyBar(d, "2101", "高檔金叉", c1 - 0.5, h1, l1, c1, 1000, "TWSE"),
+                    DailyBar(d, "2102", "低檔金叉", c2 + 0.5, h2, l2, c2, 1000, "TWSE"),
+                    DailyBar(d, "2103", "死亡交叉股", c3 + 0.5, h3, l3, c3, 1000, "TWSE"),
+                    DailyBar(d, "2104", "盤整股", 100.0, 100.0, 100.0, 100.0, 1000, "TWSE"),
+                ]
+                # 2105: stale copy of 2101 missing the latest asof bar
+                if i < max_len - 1:
+                    bars.append(
+                        DailyBar(d, "2105", "停牌金叉", c1 - 0.5, h1, l1, c1, 1000, "TWSE")
+                    )
+                upsert_bars(conn, d, bars, fetched_at=now)
+
+    def test_strategy_macd_cross_checkboxes_and_kd_presets(self) -> None:
+        try:
+            from app import create_app
+        except ImportError:
+            self.skipTest("Flask/pandas not available in this Python environment")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "strategy_macd.db")
+            self._build_temp_db(db_path)
+
+            old_db = os.environ.get("STOCK_DB_PATH")
+            os.environ["STOCK_DB_PATH"] = db_path
+            try:
+                app = create_app()
+                client = app.test_client()
+
+                # 1. /strategy renders both new presets and MACD checkboxes
+                resp_home = client.get("/strategy")
+                self.assertEqual(resp_home.status_code, 200)
+                html_home = resp_home.get_data(as_text=True)
+                self.assertIn("強勢主升共振（KD&gt;80＋MACD金叉）", html_home)
+                self.assertIn("低檔築底翻多（KD&lt;20＋MACD金叉）", html_home)
+                self.assertIn('name="macd_golden"', html_home)
+                self.assertIn('name="macd_death"', html_home)
+
+                # 2. Golden cross checkbox matches 2101 and 2102 only
+                resp_gold = client.get("/strategy?macd_golden=1")
+                self.assertEqual(resp_gold.status_code, 200)
+                html_gold = resp_gold.get_data(as_text=True)
+                for header in ("MACD交叉", "DIF", "DEA", "OSC", "黃金交叉"):
+                    self.assertIn(header, html_gold)
+                self.assertIn("2101", html_gold)
+                self.assertIn("2102", html_gold)
+                self.assertNotIn("2103", html_gold)
+                self.assertNotIn("2104", html_gold)
+                self.assertNotIn("2105", html_gold)
+
+                # 3. Death cross checkbox matches 2103 only
+                resp_death = client.get("/strategy?macd_death=1")
+                self.assertEqual(resp_death.status_code, 200)
+                html_death = resp_death.get_data(as_text=True)
+                self.assertIn("死亡交叉", html_death)
+                self.assertIn("2103", html_death)
+                self.assertNotIn("2101", html_death)
+                self.assertNotIn("2102", html_death)
+                self.assertNotIn("2104", html_death)
+                self.assertNotIn("2105", html_death)
+
+                # 4. Both checkboxes match either golden or death cross
+                resp_both = client.get("/strategy?macd_golden=1&macd_death=1")
+                self.assertEqual(resp_both.status_code, 200)
+                html_both = resp_both.get_data(as_text=True)
+                self.assertIn("2101", html_both)
+                self.assertIn("2102", html_both)
+                self.assertIn("2103", html_both)
+                self.assertNotIn("2104", html_both)
+                self.assertNotIn("2105", html_both)
+
+                # 5. Preset: KD > 80 + MACD golden cross matches only 2101
+                resp_high = client.get(
+                    "/strategy?preset=kd_high_macd_golden&kd_target=both&kd_op=gt&kd_val=80&kd_days=1&macd_golden=1"
+                )
+                self.assertEqual(resp_high.status_code, 200)
+                html_high = resp_high.get_data(as_text=True)
+                self.assertIn("2101", html_high)
+                self.assertNotIn("2102", html_high)
+                self.assertNotIn("2103", html_high)
+                self.assertNotIn("2104", html_high)
+                self.assertNotIn("2105", html_high)
+
+                # 6. Preset: KD < 20 + MACD golden cross matches only 2102
+                resp_low = client.get(
+                    "/strategy?preset=kd_low_macd_golden&kd_target=both&kd_op=lt&kd_val=20&kd_days=1&macd_golden=1"
+                )
+                self.assertEqual(resp_low.status_code, 200)
+                html_low = resp_low.get_data(as_text=True)
+                self.assertIn("2102", html_low)
+                self.assertNotIn("2101", html_low)
+                self.assertNotIn("2103", html_low)
+                self.assertNotIn("2104", html_low)
+                self.assertNotIn("2105", html_low)
+            finally:
+                if old_db is None:
+                    os.environ.pop("STOCK_DB_PATH", None)
+                else:
+                    os.environ["STOCK_DB_PATH"] = old_db
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -130,6 +130,18 @@
       <span class="muted">（採台股標準 KD(9,3,3)，與個股 K 線一致）</span>
     </div>
     <div class="row" style="margin-top: 10px;">
+      <strong>MACD (12, 26, 9)</strong>
+      <label style="cursor: pointer;">
+        <input type="checkbox" name="macd_golden" value="1" {% if macd_golden %}checked{% endif %} style="min-width: auto; width: auto; margin: 0;" />
+        黃金交叉（DIF 上穿 DEA）
+      </label>
+      <label style="cursor: pointer;">
+        <input type="checkbox" name="macd_death" value="1" {% if macd_death %}checked{% endif %} style="min-width: auto; width: auto; margin: 0;" />
+        死亡交叉（DIF 下穿 DEA）
+      </label>
+      <span class="muted">（兩者同時勾選時顯示任一交叉訊號；採當日與前一交易日比較）</span>
+    </div>
+    <div class="row" style="margin-top: 10px;">
       <strong>市值</strong>
       <label>前L：<input type="number" name="cap_topl" value="{{ cap_topl or '' }}" placeholder="例如 200" /></label>
       <span class="muted">（需要先按上方「更新市值」建立快照）</span>
@@ -184,6 +196,10 @@
           {% if used.kd %}<th class="num">K(9)</th>{% endif %}
           {% if used.kd %}<th class="num">D(9)</th>{% endif %}
           {% if used.kd %}<th class="num">KD連續達標(天)</th>{% endif %}
+          {% if used.macd %}<th>MACD交叉</th>{% endif %}
+          {% if used.macd %}<th class="num">DIF</th>{% endif %}
+          {% if used.macd %}<th class="num">DEA</th>{% endif %}
+          {% if used.macd %}<th class="num">OSC</th>{% endif %}
           {% if used.cap %}<th class="num">市值(元)</th>{% endif %}
         </tr>
       </thead>
@@ -210,11 +226,15 @@
             {% if used.kd %}<td class="num">{% if r.kd_k is not none %}{{ '%.2f'|format(r.kd_k) }}{% else %}-{% endif %}</td>{% endif %}
             {% if used.kd %}<td class="num">{% if r.kd_d is not none %}{{ '%.2f'|format(r.kd_d) }}{% else %}-{% endif %}</td>{% endif %}
             {% if used.kd %}<td class="num">{% if r.kd_streak is not none %}{{ r.kd_streak }}{% else %}-{% endif %}</td>{% endif %}
+            {% if used.macd %}<td class="{% if r.macd_cross == 'golden' %}positive{% elif r.macd_cross == 'death' %}negative{% endif %}">{{ r.macd_cross_label or '-' }}</td>{% endif %}
+            {% if used.macd %}<td class="num">{% if r.macd_dif is not none %}{{ '%.2f'|format(r.macd_dif) }}{% else %}-{% endif %}</td>{% endif %}
+            {% if used.macd %}<td class="num">{% if r.macd_dea is not none %}{{ '%.2f'|format(r.macd_dea) }}{% else %}-{% endif %}</td>{% endif %}
+            {% if used.macd %}<td class="num {% if r.macd_hist is not none and r.macd_hist > 0 %}positive{% elif r.macd_hist is not none and r.macd_hist < 0 %}negative{% endif %}">{% if r.macd_hist is not none %}{{ '%+.2f'|format(r.macd_hist) }}{% else %}-{% endif %}</td>{% endif %}
             {% if used.cap %}<td class="num">{% if r.mcap is not none %}{{ '{:,}'.format(r.mcap) }}{% else %}-{% endif %}</td>{% endif %}
           </tr>
         {% endfor %}
         {% if rows|length == 0 %}
-          {% set cols = 2 + (1 if used.returns else 0) + (1 if used.turn else 0) + (2 if used.vol else 0) + (1 if used.inst else 0) + (1 if used.inst_consecutive else 0) + (1 if used.margin_change else 0) + (3 if (used.margin_change or used.short_ratio) else 0) + (2 if used.tdcc else 0) + (3 if used.risk else 0) + (3 if used.kd else 0) + (1 if used.cap else 0) %}
+          {% set cols = 2 + (1 if used.returns else 0) + (1 if used.turn else 0) + (2 if used.vol else 0) + (1 if used.inst else 0) + (1 if used.inst_consecutive else 0) + (1 if used.margin_change else 0) + (3 if (used.margin_change or used.short_ratio) else 0) + (2 if used.tdcc else 0) + (3 if used.risk else 0) + (3 if used.kd else 0) + (4 if used.macd else 0) + (1 if used.cap else 0) %}
           <tr>
             <td colspan="{{ cols }}" class="muted">（沒有結果）</td>
           </tr>

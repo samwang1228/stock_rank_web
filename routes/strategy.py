@@ -6,7 +6,7 @@ import math
 
 from flask import Blueprint, render_template, request
 
-from indicators import calculate_kd
+from indicators import calculate_kd, calculate_macd
 from risk_analysis import calculate_stock_risk
 from routes import get_db_latest_date, get_db_path
 from services.market_service import (
@@ -170,6 +170,32 @@ STRATEGY_PRESETS: tuple[dict[str, object], ...] = (
             "kd_days": 3,
         },
     },
+    {
+        "id": "kd_high_macd_golden",
+        "name": "強勢主升共振（KD>80＋MACD金叉）",
+        "description": "K(9) 與 D(9) 同時大於 80 維持高檔強勢，且當日 MACD(12,26,9) 出現 DIF 上穿 DEA 黃金交叉，屬於短線動能與波段趨勢同步轉強的追擊型態。",
+        "summary": "KD(9,3,3) K 與 D 同時 > 80 ＋ MACD(12,26,9) 黃金交叉",
+        "params": {
+            "kd_target": "both",
+            "kd_op": "gt",
+            "kd_val": 80,
+            "kd_days": 1,
+            "macd_golden": 1,
+        },
+    },
+    {
+        "id": "kd_low_macd_golden",
+        "name": "低檔築底翻多（KD<20＋MACD金叉）",
+        "description": "K(9) 與 D(9) 同時小於 20 處於低檔超賣區，搭配當日 MACD(12,26,9) DIF 上穿 DEA 黃金交叉，適合捕捉跌深止穩、趨勢由空翻多的左側轉折訊號。",
+        "summary": "KD(9,3,3) K 與 D 同時 < 20 ＋ MACD(12,26,9) 黃金交叉",
+        "params": {
+            "kd_target": "both",
+            "kd_op": "lt",
+            "kd_val": 20,
+            "kd_days": 1,
+            "macd_golden": 1,
+        },
+    },
 )
 
 
@@ -260,6 +286,38 @@ def _evaluate_kd_streak(
     return k_series[-1], d_series[-1], streak
 
 
+def _evaluate_macd_cross(
+    stock_bars: list[object],
+) -> tuple[float | None, float | None, float | None, str | None]:
+    """Return (latest_dif, latest_dea, latest_hist, cross_type) for MACD(12,26,9)."""
+    if len(stock_bars) < 2:
+        return None, None, None, None
+
+    closes = [b.close for b in stock_bars]
+    macd = calculate_macd(closes, fast=12, slow=26, signal=9)
+    dif = macd["dif"]
+    dea = macd["dea"]
+    hist = macd["hist"]
+
+    prev_dif, prev_dea = dif[-2], dea[-2]
+    curr_dif, curr_dea = dif[-1], dea[-1]
+    curr_hist = hist[-1]
+
+    cross_type: str | None = None
+    if (
+        prev_dif is not None
+        and prev_dea is not None
+        and curr_dif is not None
+        and curr_dea is not None
+    ):
+        if prev_dif <= prev_dea and curr_dif > curr_dea:
+            cross_type = "golden"
+        elif prev_dif >= prev_dea and curr_dif < curr_dea:
+            cross_type = "death"
+
+    return curr_dif, curr_dea, curr_hist, cross_type
+
+
 @bp.get("/strategy")
 def strategy():
     """Filter stocks by selected criteria combined with logical AND."""
@@ -312,6 +370,12 @@ def strategy():
     if kd_val is not None and kd_val > 100.0:
         kd_val = None
     kd_days = _to_pos_int(request.args.get("kd_days"))
+    macd_golden = (
+        request.args.get("macd_golden") or ""
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    macd_death = (
+        request.args.get("macd_death") or ""
+    ).strip().lower() in {"1", "true", "yes", "on"}
     active_preset = (request.args.get("preset") or "").strip()
     market_regime = (request.args.get("market_regime") or "").strip().lower()
 
@@ -366,6 +430,7 @@ def strategy():
             )
         ),
         "kd": bool(kd_target and kd_val is not None and asof),
+        "macd": bool((macd_golden or macd_death) and asof),
         "market_regime": bool(market_regime),
     }
 
@@ -401,6 +466,8 @@ def strategy():
         kd_op_options=kd_op_options,
         kd_val=kd_val,
         kd_days=kd_days,
+        macd_golden=macd_golden,
+        macd_death=macd_death,
         presets=STRATEGY_PRESETS,
         active_preset=active_preset,
         inst_options=inst_options,
@@ -419,7 +486,7 @@ def strategy():
         note = (
             "大盤狀態需搭配至少一個個股條件。"
             if used["market_regime"]
-            else "請至少選一個條件（漲幅 / 成交值 / 量能提升 / 法人買超 / 融資融券 / 集保大戶 / 波動風險 / KD / 市值）。"
+            else "請至少選一個條件（漲幅 / 成交值 / 量能提升 / 法人買超 / 融資融券 / 集保大戶 / 波動風險 / KD / MACD / 市值）。"
         )
         return render_template("strategy.html", rows=[], note=note, **ctx)
 
@@ -639,6 +706,36 @@ def strategy():
                 )
             code_set = kd_codes if code_set is None else (code_set & kd_codes)
 
+        if used["macd"] and not hard_fail:
+            wanted_crosses: set[str] = set()
+            if macd_golden:
+                wanted_crosses.add("golden")
+            if macd_death:
+                wanted_crosses.add("death")
+            grouped_bars = select_bars_for_last_n_trading_days(
+                conn, 101, codes=code_set
+            )
+            macd_codes: set[str] = set()
+            for code, (b_name, stock_bars) in grouped_bars.items():
+                if not stock_bars or stock_bars[-1].date != asof:
+                    continue
+                latest_dif, latest_dea, latest_hist, cross_type = _evaluate_macd_cross(
+                    stock_bars
+                )
+                if cross_type not in wanted_crosses:
+                    continue
+                macd_codes.add(code)
+                if b_name:
+                    metrics.setdefault(code, {})["name"] = b_name
+                metrics.setdefault(code, {}).update(
+                    macd_cross=cross_type,
+                    macd_cross_label="黃金交叉" if cross_type == "golden" else "死亡交叉",
+                    macd_dif=latest_dif,
+                    macd_dea=latest_dea,
+                    macd_hist=latest_hist,
+                )
+            code_set = macd_codes if code_set is None else (code_set & macd_codes)
+
         if used["market_regime"] and market_context["regime"] != market_regime:
             hard_fail = True
 
@@ -670,5 +767,7 @@ def strategy():
         note = note or "你有設定集保大戶持股條件，但目前集保週資料不足以比較；請累積至少 2 週以上（按上方『更新集保』）。"
     if used["kd"] and not results and asof is not None:
         note = note or "你有設定 KD (9, 3, 3) 條件，但目前無符合標的（或 DB 交易日不足 9 日；請先按上方『更新DB』補齊）。"
+    if used["macd"] and not results and asof is not None:
+        note = note or "你有設定 MACD (12, 26, 9) 交叉條件，但目前無符合標的（或 DB 交易日不足 35 日；請先按上方『更新DB』補齊）。"
 
     return render_template("strategy.html", rows=results, note=note, **ctx)
