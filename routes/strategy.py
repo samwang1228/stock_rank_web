@@ -6,6 +6,7 @@ import math
 
 from flask import Blueprint, render_template, request
 
+from indicators import calculate_kd
 from risk_analysis import calculate_stock_risk
 from routes import get_db_latest_date, get_db_path
 from services.market_service import (
@@ -157,6 +158,18 @@ STRATEGY_PRESETS: tuple[dict[str, object], ...] = (
             "margin_dir": "decrease",
         },
     },
+    {
+        "id": "kd_mad_dog",
+        "name": "KD瘋狗",
+        "description": "K(9) 與 D(9) 同時連續 3 個交易日大於 80，屬於高檔鈍化的極強勢主升段／軋空型態，適合追蹤動能最強的焦點股（注意追高與回檔風險）。",
+        "summary": "KD(9,3,3) K 與 D 同時 > 80 連續 3 天",
+        "params": {
+            "kd_target": "both",
+            "kd_op": "gt",
+            "kd_val": 80,
+            "kd_days": 3,
+        },
+    },
 )
 
 
@@ -193,6 +206,60 @@ def _to_float(value: str | None) -> float | None:
     return v if math.isfinite(v) else None
 
 
+def _compare_kd(val: float, op: str, threshold: float) -> bool:
+    if op == "gt":
+        return val > threshold
+    if op == "gte":
+        return val >= threshold
+    if op == "lt":
+        return val < threshold
+    if op == "lte":
+        return val <= threshold
+    return False
+
+
+def _evaluate_kd_streak(
+    stock_bars: list[object],
+    *,
+    target: str,
+    op: str,
+    threshold: float,
+) -> tuple[float | None, float | None, int]:
+    """Return (latest_k, latest_d, consecutive_matching_days) using KD(9,3,3)."""
+    if not stock_bars:
+        return None, None, 0
+
+    highs = [b.high for b in stock_bars]
+    lows = [b.low for b in stock_bars]
+    closes = [b.close for b in stock_bars]
+    kd = calculate_kd(highs, lows, closes, period=9)
+    k_series = kd["k"]
+    d_series = kd["d"]
+
+    streak = 0
+    for idx in range(len(stock_bars) - 1, -1, -1):
+        k_val = k_series[idx]
+        d_val = d_series[idx]
+        if target == "both":
+            matched = (
+                k_val is not None
+                and d_val is not None
+                and _compare_kd(k_val, op, threshold)
+                and _compare_kd(d_val, op, threshold)
+            )
+        elif target == "k":
+            matched = k_val is not None and _compare_kd(k_val, op, threshold)
+        elif target == "d":
+            matched = d_val is not None and _compare_kd(d_val, op, threshold)
+        else:
+            matched = False
+        if not matched:
+            break
+        streak += 1
+
+    return k_series[-1], d_series[-1], streak
+
+
 @bp.get("/strategy")
 def strategy():
     """Filter stocks by selected criteria combined with logical AND."""
@@ -224,6 +291,27 @@ def strategy():
     min_atr_pct = _to_nonneg_float(request.args.get("min_atr_pct"))
     max_atr_pct = _to_nonneg_float(request.args.get("max_atr_pct"))
     min_dd_20d = _to_float(request.args.get("min_dd_20d"))
+    kd_target = (request.args.get("kd_target") or "").strip().lower()
+    kd_target_options = [
+        ("both", "K 與 D 同時"),
+        ("k", "K 值"),
+        ("d", "D 值"),
+    ]
+    if kd_target not in {k for k, _ in kd_target_options}:
+        kd_target = ""
+    kd_op = (request.args.get("kd_op") or "gt").strip().lower()
+    kd_op_options = [
+        ("gt", ">"),
+        ("gte", ">="),
+        ("lt", "<"),
+        ("lte", "<="),
+    ]
+    if kd_op not in {k for k, _ in kd_op_options}:
+        kd_op = "gt"
+    kd_val = _to_nonneg_float(request.args.get("kd_val"))
+    if kd_val is not None and kd_val > 100.0:
+        kd_val = None
+    kd_days = _to_pos_int(request.args.get("kd_days"))
     active_preset = (request.args.get("preset") or "").strip()
     market_regime = (request.args.get("market_regime") or "").strip().lower()
 
@@ -277,6 +365,7 @@ def strategy():
                 or min_dd_20d is not None
             )
         ),
+        "kd": bool(kd_target and kd_val is not None and asof),
         "market_regime": bool(market_regime),
     }
 
@@ -306,6 +395,12 @@ def strategy():
         min_atr_pct=min_atr_pct,
         max_atr_pct=max_atr_pct,
         min_dd_20d=min_dd_20d,
+        kd_target=kd_target,
+        kd_target_options=kd_target_options,
+        kd_op=kd_op,
+        kd_op_options=kd_op_options,
+        kd_val=kd_val,
+        kd_days=kd_days,
         presets=STRATEGY_PRESETS,
         active_preset=active_preset,
         inst_options=inst_options,
@@ -324,7 +419,7 @@ def strategy():
         note = (
             "大盤狀態需搭配至少一個個股條件。"
             if used["market_regime"]
-            else "請至少選一個條件（漲幅 / 成交值 / 量能提升 / 法人買超 / 融資融券 / 集保大戶 / 市值）。"
+            else "請至少選一個條件（漲幅 / 成交值 / 量能提升 / 法人買超 / 融資融券 / 集保大戶 / 波動風險 / KD / 市值）。"
         )
         return render_template("strategy.html", rows=[], note=note, **ctx)
 
@@ -519,6 +614,31 @@ def strategy():
                 )
             code_set = risk_codes if code_set is None else (code_set & risk_codes)
 
+        if used["kd"] and kd_target and kd_val is not None and not hard_fail:
+            eff_kd_days = kd_days or 1
+            grouped_bars = select_bars_for_last_n_trading_days(
+                conn, max(101, eff_kd_days + 20), codes=code_set
+            )
+            kd_codes: set[str] = set()
+            for code, (b_name, stock_bars) in grouped_bars.items():
+                if not stock_bars or stock_bars[-1].date != asof:
+                    continue
+                latest_k, latest_d, streak = _evaluate_kd_streak(
+                    stock_bars,
+                    target=kd_target,
+                    op=kd_op,
+                    threshold=kd_val,
+                )
+                if streak < eff_kd_days:
+                    continue
+                kd_codes.add(code)
+                if b_name:
+                    metrics.setdefault(code, {})["name"] = b_name
+                metrics.setdefault(code, {}).update(
+                    kd_k=latest_k, kd_d=latest_d, kd_streak=streak
+                )
+            code_set = kd_codes if code_set is None else (code_set & kd_codes)
+
         if used["market_regime"] and market_context["regime"] != market_regime:
             hard_fail = True
 
@@ -548,5 +668,7 @@ def strategy():
         note = note or "你有設定融資／融券條件，但 DB 資券資料不足；請先按上方『更新DB』或大盤頁『更新大盤資料』補齊。"
     if used["tdcc"] and not results and tdcc_data_missing:
         note = note or "你有設定集保大戶持股條件，但目前集保週資料不足以比較；請累積至少 2 週以上（按上方『更新集保』）。"
+    if used["kd"] and not results and asof is not None:
+        note = note or "你有設定 KD (9, 3, 3) 條件，但目前無符合標的（或 DB 交易日不足 9 日；請先按上方『更新DB』補齊）。"
 
     return render_template("strategy.html", rows=results, note=note, **ctx)

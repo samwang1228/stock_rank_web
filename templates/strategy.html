@@ -107,6 +107,29 @@
       <label>20日最大回撤 &gt;=：<input type="number" step="0.1" name="min_dd_20d" value="{{ min_dd_20d if min_dd_20d is not none else '' }}" placeholder="例如 -8" style="min-width: 90px; width: 90px;" />%</label>
     </div>
     <div class="row" style="margin-top: 10px;">
+      <strong>KD (9, 3, 3)</strong>
+      <label>
+        對象：
+        <select name="kd_target" style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
+          <option value="" {% if not kd_target %}selected{% endif %}>(不採用)</option>
+          {% for key, label in kd_target_options %}
+            <option value="{{ key }}" {% if kd_target == key %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        條件：
+        <select name="kd_op" style="border:1px solid #ddd; border-radius:8px; padding:8px 10px; font-size:14px;">
+          {% for key, label in kd_op_options %}
+            <option value="{{ key }}" {% if kd_op == key %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>數值：<input type="number" step="0.1" min="0" max="100" name="kd_val" value="{{ kd_val if kd_val is not none else '' }}" placeholder="例如 80" style="min-width: 90px; width: 90px;" /></label>
+      <label>連續天數：<input type="number" min="1" name="kd_days" value="{{ kd_days or '' }}" placeholder="預設 1" style="min-width: 90px; width: 90px;" /> 天</label>
+      <span class="muted">（採台股標準 KD(9,3,3)，與個股 K 線一致）</span>
+    </div>
+    <div class="row" style="margin-top: 10px;">
       <strong>市值</strong>
       <label>前L：<input type="number" name="cap_topl" value="{{ cap_topl or '' }}" placeholder="例如 200" /></label>
       <span class="muted">（需要先按上方「更新市值」建立快照）</span>
@@ -158,6 +181,9 @@
           {% if used.risk %}<th class="num">20日波動(%)</th>{% endif %}
           {% if used.risk %}<th class="num">ATR/股價(%)</th>{% endif %}
           {% if used.risk %}<th class="num">20日回撤(%)</th>{% endif %}
+          {% if used.kd %}<th class="num">K(9)</th>{% endif %}
+          {% if used.kd %}<th class="num">D(9)</th>{% endif %}
+          {% if used.kd %}<th class="num">KD連續達標(天)</th>{% endif %}
           {% if used.cap %}<th class="num">市值(元)</th>{% endif %}
         </tr>
       </thead>
@@ -181,11 +207,14 @@
             {% if used.risk %}<td class="num">{% if r.vol_20d is not none %}{{ '%.2f'|format(r.vol_20d) }}%{% else %}-{% endif %}</td>{% endif %}
             {% if used.risk %}<td class="num">{% if r.atr_14_pct is not none %}{{ '%.2f'|format(r.atr_14_pct) }}%{% else %}-{% endif %}</td>{% endif %}
             {% if used.risk %}<td class="num">{% if r.dd_20d is not none %}{{ '%.2f'|format(r.dd_20d) }}%{% else %}-{% endif %}</td>{% endif %}
+            {% if used.kd %}<td class="num">{% if r.kd_k is not none %}{{ '%.2f'|format(r.kd_k) }}{% else %}-{% endif %}</td>{% endif %}
+            {% if used.kd %}<td class="num">{% if r.kd_d is not none %}{{ '%.2f'|format(r.kd_d) }}{% else %}-{% endif %}</td>{% endif %}
+            {% if used.kd %}<td class="num">{% if r.kd_streak is not none %}{{ r.kd_streak }}{% else %}-{% endif %}</td>{% endif %}
             {% if used.cap %}<td class="num">{% if r.mcap is not none %}{{ '{:,}'.format(r.mcap) }}{% else %}-{% endif %}</td>{% endif %}
           </tr>
         {% endfor %}
         {% if rows|length == 0 %}
-          {% set cols = 2 + (1 if used.returns else 0) + (1 if used.turn else 0) + (2 if used.vol else 0) + (1 if used.inst else 0) + (1 if used.inst_consecutive else 0) + (1 if used.margin_change else 0) + (3 if (used.margin_change or used.short_ratio) else 0) + (2 if used.tdcc else 0) + (3 if used.risk else 0) + (1 if used.cap else 0) %}
+          {% set cols = 2 + (1 if used.returns else 0) + (1 if used.turn else 0) + (2 if used.vol else 0) + (1 if used.inst else 0) + (1 if used.inst_consecutive else 0) + (1 if used.margin_change else 0) + (3 if (used.margin_change or used.short_ratio) else 0) + (2 if used.tdcc else 0) + (3 if used.risk else 0) + (3 if used.kd else 0) + (1 if used.cap else 0) %}
           <tr>
             <td colspan="{{ cols }}" class="muted">（沒有結果）</td>
           </tr>
